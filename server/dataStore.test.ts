@@ -98,3 +98,46 @@ test('1000+ students scale benchmark keeps scan lookup & write under 50ms locall
   assert.equal(res.body.code, 'BERHASIL_ABSEN');
   assert.ok(elapsed < 50, `Expected scan under 50ms for 1010 students, took ${elapsed.toFixed(2)}ms`);
 });
+
+test('manual attendance statuses, upgrade on scan, and monthly holiday management', async () => {
+  const holiday = await dataStore.addHoliday({
+    tanggal: '2026-12-25',
+    keterangan: 'Hari Raya Natal',
+  });
+  assert.equal(holiday.tanggal, '2026-12-25');
+  const decHolidays = await dataStore.getHolidays('2026-12');
+  assert.equal(decHolidays.length, 1);
+
+  // Mark student Sakit on a past date -> must NOT increase Hadir quota
+  const beforeList = await dataStore.getStudents({ page: 1, limit: 20, search: '2026.03.001' });
+  const beforeQuotaCount = beforeList.items[0]?.totalKehadiran ?? 0;
+
+  const sakitRec = await dataStore.recordManualAttendance({
+    tanggal: '2025-11-10',
+    nis: '2026.03.001',
+    statusKehadiran: 'Sakit',
+    keterangan: 'Flu ringan',
+  });
+  assert.equal(sakitRec.statusKehadiran, 'Sakit');
+  assert.equal(sakitRec.keterangan, 'Flu ringan');
+
+  const afterList = await dataStore.getStudents({ page: 1, limit: 20, search: '2026.03.001' });
+  assert.equal(afterList.items[0]?.totalKehadiran ?? 0, beforeQuotaCount);
+
+  // Mark another student Tanpa Keterangan today, then scan their barcode -> upgrades cleanly to Hadir
+  await dataStore.recordManualAttendance({
+    tanggal: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar' }).format(new Date()),
+    nis: '2026.04.001',
+    statusKehadiran: 'Tanpa Keterangan',
+    keterangan: 'Belum datang',
+  });
+  const upgradedScan = await dataStore.scanAttendance({
+    nis: '2026.04.001',
+    sessionIdOverride: 'SESI-4',
+  });
+  assert.equal(upgradedScan.body.code, 'BERHASIL_ABSEN');
+
+  await dataStore.deleteHoliday(holiday.idLibur);
+  const remainingHolidays = await dataStore.getHolidays('2026-12');
+  assert.equal(remainingHolidays.length, 0);
+});

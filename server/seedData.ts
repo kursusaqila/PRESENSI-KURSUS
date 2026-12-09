@@ -1,6 +1,7 @@
 import type {
   AttendanceRecord,
   CourseProfile,
+  Holiday,
   Session,
   SessionNotification,
   Student,
@@ -20,6 +21,7 @@ export interface DatabaseSnapshot {
   students: Student[];
   sessions: Session[];
   attendance: AttendanceRecord[];
+  holidays: Holiday[];
   profile: CourseProfile;
   notifications: SessionNotification[];
   admins: StoredAdmin[];
@@ -294,6 +296,7 @@ export function createInitialSeedData(): DatabaseSnapshot {
     students,
     sessions,
     attendance,
+    holidays: [],
     profile,
     notifications: [],
     admins: [],

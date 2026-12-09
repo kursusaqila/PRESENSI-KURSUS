@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   AttendanceRecord,
+  AttendanceStatus,
   CourseProfile,
   DashboardData,
+  Holiday,
   PaginatedStudentsResponse,
   ScanResponse,
   Session,
@@ -16,6 +18,7 @@ import {
   computeSessionStats,
   findActiveSessionAtTime,
   findEndedSessionsToNotify,
+  isCourseWeekday,
   isValidNis,
   normalizeNisInput,
 } from '../src/utils/attendanceLogic.ts';
@@ -36,6 +39,7 @@ class AttendanceDataStore {
   private students: Student[] = [];
   private sessions: Session[] = [];
   private attendance: AttendanceRecord[] = [];
+  private holidays: Holiday[] = [];
   private profile: CourseProfile = createInitialSeedData().profile;
   private notifications: SessionNotification[] = [];
   private admins: StoredAdmin[] = [];
@@ -63,8 +67,10 @@ class AttendanceDataStore {
 
     for (const r of this.attendance) {
       const nis = normalizeNisInput(r.nis);
-      this.attendanceKeySet.add(buildAttendanceLookupKey(r.tanggal, nis));
-      this.totalCountByNis.set(nis, (this.totalCountByNis.get(nis) ?? 0) + 1);
+      if (r.statusKehadiran === 'Hadir') {
+        this.attendanceKeySet.add(buildAttendanceLookupKey(r.tanggal, nis));
+        this.totalCountByNis.set(nis, (this.totalCountByNis.get(nis) ?? 0) + 1);
+      }
     }
 
     for (const s of this.sessions) {
@@ -93,6 +99,7 @@ class AttendanceDataStore {
       students: this.students.map(({ totalKehadiran: _omit, ...rest }) => rest),
       sessions: this.sessions,
       attendance: this.attendance,
+      holidays: this.holidays,
       profile: this.profile,
       notifications: this.notifications,
       admins: this.admins,
@@ -106,6 +113,7 @@ class AttendanceDataStore {
       this.students = seed.students;
       this.sessions = seed.sessions;
       this.attendance = seed.attendance;
+      this.holidays = seed.holidays;
       this.profile = seed.profile;
       this.notifications = seed.notifications;
       this.admins = seed.admins;
@@ -119,6 +127,7 @@ class AttendanceDataStore {
     this.students = parsed.students ?? seed.students;
     this.sessions = parsed.sessions ?? seed.sessions;
     this.attendance = parsed.attendance ?? seed.attendance;
+    this.holidays = parsed.holidays ?? [];
     this.profile = parsed.profile ?? seed.profile;
     this.notifications = parsed.notifications ?? [];
     this.admins = parsed.admins ?? [];
@@ -130,12 +139,13 @@ class AttendanceDataStore {
     const ranges = [
       'PESERTA!A2:J',
       'SESI!A2:G',
-      'KEHADIRAN!A2:I',
+      'KEHADIRAN!A2:J',
       'PROFIL!A2:I',
       'NOTIFIKASI!A2:F',
       'ADMIN!A2:F',
+      'LIBUR!A2:D',
     ];
-    const [pesertaRows, sesiRows, kehadiranRows, profilRows, notifRows, adminRows] =
+    const [pesertaRows, sesiRows, kehadiranRows, profilRows, notifRows, adminRows, liburRows] =
       await sheetsClient.batchGet(ranges);
 
     const seed = createInitialSeedData();
@@ -218,16 +228,33 @@ class AttendanceDataStore {
 
     this.attendance = kehadiranRows
       .filter((r) => r[0] && r[3])
+      .map((r) => {
+        const rawStatus = String(r[7] ?? 'Hadir');
+        const statusKehadiran: AttendanceStatus =
+          rawStatus === 'Sakit' || rawStatus === 'Izin' || rawStatus === 'Tanpa Keterangan'
+            ? rawStatus
+            : 'Hadir';
+        return {
+          idAbsensi: String(r[0] ?? ''),
+          tanggal: String(r[1] ?? ''),
+          waktuScan: String(r[2] ?? ''),
+          nis: normalizeNisInput(String(r[3] ?? '')),
+          namaLengkap: String(r[4] ?? ''),
+          idSesi: String(r[5] ?? ''),
+          namaSesi: String(r[6] ?? ''),
+          statusKehadiran,
+          keterangan: String(r[9] ?? ''),
+          createdAt: String(r[8] ?? ''),
+        };
+      });
+
+    this.holidays = (liburRows ?? [])
+      .filter((r) => r[0] && r[1])
       .map((r) => ({
-        idAbsensi: String(r[0] ?? ''),
+        idLibur: String(r[0] ?? ''),
         tanggal: String(r[1] ?? ''),
-        waktuScan: String(r[2] ?? ''),
-        nis: normalizeNisInput(String(r[3] ?? '')),
-        namaLengkap: String(r[4] ?? ''),
-        idSesi: String(r[5] ?? ''),
-        namaSesi: String(r[6] ?? ''),
-        statusKehadiran: 'Hadir',
-        createdAt: String(r[8] ?? ''),
+        keterangan: String(r[2] ?? ''),
+        createdAt: String(r[3] ?? ''),
       }));
 
     this.notifications = notifRows
@@ -471,8 +498,15 @@ class AttendanceDataStore {
         };
       }
 
+      const existingManualIdx = this.attendance.findIndex(
+        (r) => r.tanggal === now.tanggal && r.nis === student.nis && r.statusKehadiran !== 'Hadir',
+      );
+
       const newRecord: AttendanceRecord = {
-        idAbsensi: `ABS-${now.tanggal.replace(/-/g, '')}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+        idAbsensi:
+          existingManualIdx >= 0
+            ? this.attendance[existingManualIdx].idAbsensi
+            : `ABS-${now.tanggal.replace(/-/g, '')}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
         tanggal: now.tanggal,
         waktuScan: now.waktu,
         nis: student.nis,
@@ -480,13 +514,14 @@ class AttendanceDataStore {
         idSesi: targetSession.idSesi,
         namaSesi: targetSession.namaSesi,
         statusKehadiran: 'Hadir',
+        keterangan: '',
         createdAt: now.iso,
       };
 
       // Authoritative persistence BEFORE confirming success
       try {
         if (sheetsClient.isConfigured()) {
-          await sheetsClient.appendRow('KEHADIRAN', [
+          const rowValues = [
             newRecord.idAbsensi,
             newRecord.tanggal,
             newRecord.waktuScan,
@@ -496,7 +531,14 @@ class AttendanceDataStore {
             newRecord.namaSesi,
             newRecord.statusKehadiran,
             newRecord.createdAt,
-          ]);
+            newRecord.keterangan ?? '',
+          ];
+          if (existingManualIdx >= 0) {
+            const rowNum = existingManualIdx + 2;
+            await sheetsClient.updateRange(`KEHADIRAN!A${rowNum}:J${rowNum}`, [rowValues]);
+          } else {
+            await sheetsClient.appendRow('KEHADIRAN', rowValues);
+          }
         }
       } catch (err) {
         this.lastSheetsError = err instanceof Error ? err.message : 'Sheets write error';
@@ -513,7 +555,11 @@ class AttendanceDataStore {
       }
 
       // Mutate in-memory state & indexes ONLY after authoritative persistence succeeded
-      this.attendance.push(newRecord);
+      if (existingManualIdx >= 0) {
+        this.attendance[existingManualIdx] = newRecord;
+      } else {
+        this.attendance.push(newRecord);
+      }
       this.attendanceKeySet.add(lookupKey);
       const nextCount = (this.totalCountByNis.get(student.nis) ?? 0) + 1;
       this.totalCountByNis.set(student.nis, nextCount);
@@ -566,13 +612,15 @@ class AttendanceDataStore {
     await this.ensureLoaded();
     const now = getWitaNowParts();
 
-    const todayRecords = this.attendance
+    const todayAllRecords = this.attendance
       .filter((r) => r.tanggal === now.tanggal)
       .sort((a, b) => b.waktuScan.localeCompare(a.waktuScan))
       .map((r) => ({
         ...r,
         fotoUrl: this.studentsByNis.get(r.nis)?.fotoUrl ?? '',
       }));
+
+    const todayPresentRecords = todayAllRecords.filter((r) => r.statusKehadiran === 'Hadir');
 
     const activeSessions = this.sessions.filter((s) => s.status === 'Aktif');
     const activeStudents = this.students.filter((s) => s.status === 'Aktif');
@@ -583,7 +631,7 @@ class AttendanceDataStore {
     const sessionStats = computeSessionStats(
       this.sessions,
       this.students,
-      todayRecords,
+      todayAllRecords,
       this.totalCountByNis,
     );
 
@@ -591,11 +639,11 @@ class AttendanceDataStore {
       tanggal: now.tanggal,
       stats: {
         totalPesertaAktif: activeStudents.length,
-        hadirHariIni: todayRecords.length,
+        hadirHariIni: todayPresentRecords.length,
         sesiKursusAktif: activeSessions.length,
       },
       activeSession: currentSession,
-      hadirHariIniList: todayRecords,
+      hadirHariIniList: todayPresentRecords,
       sessionStats,
       pendingNotifications,
     };
@@ -1013,17 +1061,238 @@ class AttendanceDataStore {
     }
   }
 
+  // ==================== MANUAL ATTENDANCE & HOLIDAYS ====================
+  async getAttendanceByDate(tanggal: string): Promise<{
+    date: string;
+    isWeekday: boolean;
+    holiday: Holiday | null;
+    students: Student[];
+    records: AttendanceRecord[];
+  }> {
+    await this.ensureLoaded();
+    const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(tanggal)
+      ? tanggal
+      : getWitaNowParts().tanggal;
+    const holiday = this.holidays.find((h) => h.tanggal === targetDate) ?? null;
+    const records = this.attendance
+      .filter((r) => r.tanggal === targetDate)
+      .map((r) => ({
+        ...r,
+        fotoUrl: this.studentsByNis.get(r.nis)?.fotoUrl ?? '',
+      }));
+
+    return {
+      date: targetDate,
+      isWeekday: isCourseWeekday(targetDate),
+      holiday,
+      students: this.students.filter((s) => s.status === 'Aktif'),
+      records,
+    };
+  }
+
+  async recordManualAttendance(input: {
+    tanggal: string;
+    nis: string;
+    statusKehadiran: AttendanceStatus;
+    keterangan?: string;
+    sessionId?: string;
+  }): Promise<AttendanceRecord> {
+    await this.ensureLoaded();
+    const tanggal = (input.tanggal ?? '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) {
+      throw new Error('Format tanggal tidak valid.');
+    }
+    const nis = normalizeNisInput(input.nis ?? '');
+    const student = this.studentsByNis.get(nis);
+    if (!student) {
+      throw new Error('Peserta tidak ditemukan.');
+    }
+
+    const allowed: AttendanceStatus[] = ['Hadir', 'Sakit', 'Izin', 'Tanpa Keterangan'];
+    if (!allowed.includes(input.statusKehadiran)) {
+      throw new Error('Status kehadiran tidak valid.');
+    }
+
+    const now = getWitaNowParts();
+    const targetSession =
+      (input.sessionId ? this.sessionsById.get(input.sessionId) : undefined) ??
+      this.sessionsById.get(student.sesiId) ??
+      this.sessions[0];
+
+    const existingIdx = this.attendance.findIndex(
+      (r) => r.tanggal === tanggal && r.nis === nis,
+    );
+    const prev = existingIdx >= 0 ? this.attendance[existingIdx] : null;
+    const cleanNote = (input.keterangan ?? '').trim();
+
+    const record: AttendanceRecord = {
+      idAbsensi:
+        prev?.idAbsensi ??
+        `ABS-${tanggal.replace(/-/g, '')}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+      tanggal,
+      waktuScan:
+        input.statusKehadiran === 'Hadir'
+          ? prev?.statusKehadiran === 'Hadir' && prev.waktuScan !== 'MANUAL'
+            ? prev.waktuScan
+            : now.waktu
+          : 'MANUAL',
+      nis: student.nis,
+      namaLengkap: student.namaLengkap,
+      idSesi: targetSession?.idSesi ?? student.sesiId,
+      namaSesi: targetSession?.namaSesi ?? student.sesiId,
+      statusKehadiran: input.statusKehadiran,
+      keterangan: cleanNote,
+      createdAt: prev?.createdAt ?? now.iso,
+    };
+
+    if (sheetsClient.isConfigured()) {
+      const rowValues = [
+        record.idAbsensi,
+        record.tanggal,
+        record.waktuScan,
+        record.nis,
+        record.namaLengkap,
+        record.idSesi,
+        record.namaSesi,
+        record.statusKehadiran,
+        record.createdAt,
+        record.keterangan ?? '',
+      ];
+      if (existingIdx >= 0) {
+        const rowNum = existingIdx + 2;
+        await sheetsClient.updateRange(`KEHADIRAN!A${rowNum}:J${rowNum}`, [rowValues]);
+      } else {
+        await sheetsClient.appendRow('KEHADIRAN', rowValues);
+      }
+    }
+
+    if (existingIdx >= 0) {
+      this.attendance[existingIdx] = record;
+    } else {
+      this.attendance.push(record);
+    }
+    this.rebuildIndexes();
+    if (!sheetsClient.isConfigured()) {
+      this.saveLocalFile();
+    }
+    return { ...record, fotoUrl: student.fotoUrl };
+  }
+
+  async deleteAttendanceRecord(idAbsensi: string): Promise<void> {
+    await this.ensureLoaded();
+    const exists = this.attendance.some((r) => r.idAbsensi === idAbsensi);
+    if (!exists) return;
+
+    this.attendance = this.attendance.filter((r) => r.idAbsensi !== idAbsensi);
+
+    if (sheetsClient.isConfigured()) {
+      await sheetsClient.clearAndWriteSheet(
+        'KEHADIRAN',
+        SHEET_SCHEMAS.KEHADIRAN,
+        this.attendance.map((r) => [
+          r.idAbsensi,
+          r.tanggal,
+          r.waktuScan,
+          r.nis,
+          r.namaLengkap,
+          r.idSesi,
+          r.namaSesi,
+          r.statusKehadiran,
+          r.createdAt,
+          r.keterangan ?? '',
+        ]),
+      );
+    } else {
+      this.saveLocalFile();
+    }
+    this.rebuildIndexes();
+  }
+
+  async getHolidays(month?: string): Promise<Holiday[]> {
+    await this.ensureLoaded();
+    const list = month
+      ? this.holidays.filter((h) => h.tanggal.startsWith(month))
+      : this.holidays;
+    return [...list].sort((a, b) => a.tanggal.localeCompare(b.tanggal));
+  }
+
+  async addHoliday(input: { tanggal: string; keterangan: string }): Promise<Holiday> {
+    await this.ensureLoaded();
+    const tanggal = (input.tanggal ?? '').trim();
+    const keterangan = (input.keterangan ?? '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) {
+      throw new Error('Format tanggal libur harus YYYY-MM-DD.');
+    }
+    if (!keterangan) {
+      throw new Error('Keterangan hari libur wajib diisi.');
+    }
+
+    const now = getWitaNowParts();
+    const existingIdx = this.holidays.findIndex((h) => h.tanggal === tanggal);
+    const holiday: Holiday = {
+      idLibur:
+        existingIdx >= 0
+          ? this.holidays[existingIdx].idLibur
+          : `LIB-${tanggal.replace(/-/g, '')}`,
+      tanggal,
+      keterangan,
+      createdAt: existingIdx >= 0 ? this.holidays[existingIdx].createdAt : now.iso,
+    };
+
+    if (sheetsClient.isConfigured()) {
+      const rowValues = [
+        holiday.idLibur,
+        holiday.tanggal,
+        holiday.keterangan,
+        holiday.createdAt,
+      ];
+      if (existingIdx >= 0) {
+        const rowNum = existingIdx + 2;
+        await sheetsClient.updateRange(`LIBUR!A${rowNum}:D${rowNum}`, [rowValues]);
+      } else {
+        await sheetsClient.appendRow('LIBUR', rowValues);
+      }
+    }
+
+    if (existingIdx >= 0) {
+      this.holidays[existingIdx] = holiday;
+    } else {
+      this.holidays.push(holiday);
+    }
+    if (!sheetsClient.isConfigured()) {
+      this.saveLocalFile();
+    }
+    return holiday;
+  }
+
+  async deleteHoliday(idLibur: string): Promise<void> {
+    await this.ensureLoaded();
+    this.holidays = this.holidays.filter((h) => h.idLibur !== idLibur);
+
+    if (sheetsClient.isConfigured()) {
+      await sheetsClient.clearAndWriteSheet(
+        'LIBUR',
+        SHEET_SCHEMAS.LIBUR,
+        this.holidays.map((h) => [h.idLibur, h.tanggal, h.keterangan, h.createdAt]),
+      );
+    } else {
+      this.saveLocalFile();
+    }
+  }
+
   // ==================== REPORTS ====================
   async getAllRecordsForReports(): Promise<{
     students: Student[];
     sessions: Session[];
     attendance: AttendanceRecord[];
+    holidays: Holiday[];
   }> {
     await this.ensureLoaded();
     return {
       students: this.students,
       sessions: this.sessions,
       attendance: this.attendance,
+      holidays: this.holidays,
     };
   }
 

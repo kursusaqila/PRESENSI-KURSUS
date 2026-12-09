@@ -38,6 +38,13 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     'Nama_Sesi',
     'Status_Kehadiran',
     'Created_At',
+    'Keterangan',
+  ],
+  LIBUR: [
+    'ID_Libur',
+    'Tanggal',
+    'Keterangan',
+    'Created_At',
   ],
   PROFIL: [
     'ID',

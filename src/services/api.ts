@@ -1,7 +1,9 @@
 import type {
   AttendanceRecord,
+  AttendanceStatus,
   CourseProfile,
   DashboardData,
+  Holiday,
   PaginatedStudentsResponse,
   ScanResponse,
   Session,
@@ -47,6 +49,48 @@ export const api = {
   },
 
   getDashboard: () => apiFetch<DashboardData>('/api/dashboard'),
+
+  getAttendanceByDate: (date: string) =>
+    apiFetch<{
+      date: string;
+      isWeekday: boolean;
+      holiday: Holiday | null;
+      students: Student[];
+      records: AttendanceRecord[];
+    }>(`/api/attendance/by-date?date=${encodeURIComponent(date)}`),
+
+  recordManualAttendance: (payload: {
+    tanggal: string;
+    nis: string;
+    statusKehadiran: AttendanceStatus;
+    keterangan?: string;
+    sessionId?: string;
+  }) =>
+    apiFetch<{ record: AttendanceRecord }>('/api/attendance/manual', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteManualAttendance: (idAbsensi: string) =>
+    apiFetch<{ ok: boolean }>(`/api/attendance/manual/${encodeURIComponent(idAbsensi)}`, {
+      method: 'DELETE',
+    }),
+
+  getHolidays: (month?: string) =>
+    apiFetch<{ holidays: Holiday[] }>(
+      month ? `/api/holidays?month=${encodeURIComponent(month)}` : '/api/holidays',
+    ),
+
+  addHoliday: (payload: { tanggal: string; keterangan: string }) =>
+    apiFetch<{ holiday: Holiday }>('/api/holidays', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteHoliday: (idLibur: string) =>
+    apiFetch<{ ok: boolean }>(`/api/holidays/${encodeURIComponent(idLibur)}`, {
+      method: 'DELETE',
+    }),
 
   getStudents: (params: {
     page: number;

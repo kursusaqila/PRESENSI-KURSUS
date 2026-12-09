@@ -300,11 +300,29 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                 className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
                               >
                                 <div className="min-w-0">
-                                  <div className="font-medium text-[#1F1612] truncate">
-                                    {absent.namaLengkap}
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="font-medium text-[#1F1612] truncate">
+                                      {absent.namaLengkap}
+                                    </span>
+                                    {absent.statusHariIni && (
+                                      <span
+                                        className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                          absent.statusHariIni === 'Sakit'
+                                            ? 'bg-blue-50 text-[#1D4ED8] border border-blue-200'
+                                            : absent.statusHariIni === 'Izin'
+                                              ? 'bg-amber-50 text-[#B45309] border border-amber-200'
+                                              : 'bg-red-50 text-[#B91C1C] border border-red-200'
+                                        }`}
+                                      >
+                                        {absent.statusHariIni === 'Tanpa Keterangan'
+                                          ? 'Tanpa Ket.'
+                                          : absent.statusHariIni}
+                                      </span>
+                                    )}
                                   </div>
-                                  <div className="font-mono text-[#6B584E] tabular-nums">
+                                  <div className="font-mono text-[#6B584E] tabular-nums truncate">
                                     {absent.nis}
+                                    {absent.keterangan ? ` · ${absent.keterangan}` : ''}
                                   </div>
                                 </div>
                                 <div className="text-right shrink-0 font-mono tabular-nums text-[#6B584E]">

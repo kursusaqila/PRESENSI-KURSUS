@@ -1,6 +1,7 @@
 import type {
   AttendanceRecord,
   DailyReportRow,
+  Holiday,
   MonthlyReportRow,
   Session,
   SessionDashboardStats,
@@ -96,6 +97,79 @@ export function buildAttendanceLookupKey(
   return `${tanggal}::${normalizeNisInput(nis)}`;
 }
 
+/**
+ * Parses YYYY-MM-DD safely to UTC day-of-week (0=Sunday .. 6=Saturday).
+ */
+export function getIsoDateUtcDay(isoDate: string): number {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (!match) return -1;
+  const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return d.getUTCDay();
+}
+
+export function isCourseWeekday(isoDate: string): boolean {
+  const day = getIsoDateUtcDay(isoDate);
+  return day >= 1 && day <= 5; // Senin (1) s.d. Jumat (5)
+}
+
+export function getMonthDateRange(yearMonth: string): { startDate: string; endDate: string } {
+  const match = /^(\d{4})-(\d{2})$/.exec(yearMonth);
+  if (!match) {
+    return { startDate: `${yearMonth}-01`, endDate: `${yearMonth}-28` };
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    startDate: `${yearMonth}-01`,
+    endDate: `${yearMonth}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+/**
+ * Counts effective Monday–Friday course days between startDate and endDate (inclusive),
+ * excluding Saturdays, Sundays, and any explicitly configured holiday dates.
+ */
+export function countEffectiveCourseDays(
+  startDate: string,
+  endDate: string,
+  holidays: Holiday[] | Set<string> = [],
+): { effectiveDays: number; weekdayCount: number; holidayCount: number } {
+  const holidaySet =
+    holidays instanceof Set ? holidays : new Set(holidays.map((h) => h.tanggal));
+
+  const startMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDate);
+  const endMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(endDate);
+  if (!startMatch || !endMatch || startDate > endDate) {
+    return { effectiveDays: 0, weekdayCount: 0, holidayCount: 0 };
+  }
+
+  let cursor = Date.UTC(Number(startMatch[1]), Number(startMatch[2]) - 1, Number(startMatch[3]));
+  const endMs = Date.UTC(Number(endMatch[1]), Number(endMatch[2]) - 1, Number(endMatch[3]));
+
+  let weekdayCount = 0;
+  let holidayCount = 0;
+
+  while (cursor <= endMs) {
+    const dt = new Date(cursor);
+    const dow = dt.getUTCDay();
+    if (dow >= 1 && dow <= 5) {
+      weekdayCount += 1;
+      const iso = dt.toISOString().slice(0, 10);
+      if (holidaySet.has(iso)) {
+        holidayCount += 1;
+      }
+    }
+    cursor += 86_400_000;
+  }
+
+  return {
+    effectiveDays: Math.max(0, weekdayCount - holidayCount),
+    weekdayCount,
+    holidayCount,
+  };
+}
+
 export function computeSessionStats(
   sessions: Session[],
   students: Student[],
@@ -104,25 +178,35 @@ export function computeSessionStats(
 ): SessionDashboardStats[] {
   const activeStudents = students.filter((s) => s.status === 'Aktif');
   const presentNisToday = new Set<string>();
+  const nonPresentByNis = new Map<string, AttendanceRecord>();
   const presentCountBySession = new Map<string, number>();
 
   for (const rec of todayRecords) {
-    presentNisToday.add(rec.nis);
-    presentCountBySession.set(
-      rec.idSesi,
-      (presentCountBySession.get(rec.idSesi) ?? 0) + 1,
-    );
+    if (rec.statusKehadiran === 'Hadir') {
+      presentNisToday.add(rec.nis);
+      presentCountBySession.set(
+        rec.idSesi,
+        (presentCountBySession.get(rec.idSesi) ?? 0) + 1,
+      );
+    } else {
+      nonPresentByNis.set(rec.nis, rec);
+    }
   }
 
   return sessions.map((session) => {
     const enrolled = activeStudents.filter((st) => st.sesiId === session.idSesi);
     const belumHadir = enrolled
       .filter((st) => !presentNisToday.has(st.nis))
-      .map((st) => ({
-        nis: st.nis,
-        namaLengkap: st.namaLengkap,
-        jumlahKehadiran: totalCountByNis.get(st.nis) ?? st.totalKehadiran ?? 0,
-      }));
+      .map((st) => {
+        const excuse = nonPresentByNis.get(st.nis);
+        return {
+          nis: st.nis,
+          namaLengkap: st.namaLengkap,
+          jumlahKehadiran: totalCountByNis.get(st.nis) ?? st.totalKehadiran ?? 0,
+          statusHariIni: excuse?.statusKehadiran,
+          keterangan: excuse?.keterangan,
+        };
+      });
 
     const jumlahHadir = presentCountBySession.get(session.idSesi) ?? 0;
 
@@ -154,21 +238,49 @@ export function buildDailyReport(
       sesi: r.namaSesi,
       jamHadir: r.waktuScan,
       status: r.statusKehadiran,
+      keterangan: r.keterangan ?? '',
     }));
 }
 
-export function countDistinctDatesInRange(
-  records: AttendanceRecord[],
-  startDate: string,
-  endDate: string,
-): number {
-  const dates = new Set<string>();
-  for (const r of records) {
-    if (r.tanggal >= startDate && r.tanggal <= endDate) {
-      dates.add(r.tanggal);
+function summarizeAbsenceReasons(
+  studentRecords: AttendanceRecord[],
+): {
+  hadir: number;
+  sakit: number;
+  izin: number;
+  alpa: number;
+  catatan: string;
+} {
+  let hadir = 0;
+  let sakit = 0;
+  let izin = 0;
+  let alpa = 0;
+  const notes: string[] = [];
+
+  for (const r of studentRecords) {
+    if (r.statusKehadiran === 'Hadir') {
+      hadir += 1;
+    } else if (r.statusKehadiran === 'Sakit') {
+      sakit += 1;
+      notes.push(`${r.tanggal.slice(5)} Sakit${r.keterangan ? `: ${r.keterangan}` : ''}`);
+    } else if (r.statusKehadiran === 'Izin') {
+      izin += 1;
+      notes.push(`${r.tanggal.slice(5)} Izin${r.keterangan ? `: ${r.keterangan}` : ''}`);
+    } else {
+      alpa += 1;
+      notes.push(
+        `${r.tanggal.slice(5)} Tanpa Ket.${r.keterangan ? `: ${r.keterangan}` : ''}`,
+      );
     }
   }
-  return Math.max(dates.size, 1);
+
+  return {
+    hadir,
+    sakit,
+    izin,
+    alpa,
+    catatan: notes.join('; '),
+  };
 }
 
 export function buildWeeklyReport(
@@ -177,37 +289,61 @@ export function buildWeeklyReport(
   records: AttendanceRecord[],
   startDate: string,
   endDate: string,
-  expectedClassDays = 6,
-): WeeklyReportRow[] {
+  holidays: Holiday[] = [],
+  capTodayIso?: string,
+): { rows: WeeklyReportRow[]; effectiveDays: number; holidayCount: number } {
   const sessionMap = new Map(sessions.map((s) => [s.idSesi, s.namaSesi]));
-  const countMap = new Map<string, number>();
+  const recordsByNis = new Map<string, AttendanceRecord[]>();
 
   for (const r of records) {
     if (r.tanggal >= startDate && r.tanggal <= endDate) {
-      countMap.set(r.nis, (countMap.get(r.nis) ?? 0) + 1);
+      const list = recordsByNis.get(r.nis) ?? [];
+      list.push(r);
+      recordsByNis.set(r.nis, list);
     }
   }
 
-  const effectiveDays = Math.max(
-    expectedClassDays,
-    countDistinctDatesInRange(records, startDate, endDate),
-  );
+  const effectiveEnd = capTodayIso && capTodayIso < endDate ? capTodayIso : endDate;
+  const fullStats = countEffectiveCourseDays(startDate, endDate, holidays);
+  const elapsedStats =
+    effectiveEnd >= startDate
+      ? countEffectiveCourseDays(startDate, effectiveEnd, holidays)
+      : { effectiveDays: 0, weekdayCount: 0, holidayCount: 0 };
 
-  return students
+  const rows = students
     .filter((s) => s.status === 'Aktif')
     .map((st) => {
-      const hadir = countMap.get(st.nis) ?? 0;
-      const tidakHadir = Math.max(0, effectiveDays - hadir);
-      const pct = Math.min(100, Math.round((hadir / effectiveDays) * 100));
+      const stRecords = recordsByNis.get(st.nis) ?? [];
+      const summary = summarizeAbsenceReasons(stRecords);
+      const recordedTotal = summary.hadir + summary.sakit + summary.izin + summary.alpa;
+      const unrecordedMissed = Math.max(0, elapsedStats.effectiveDays - recordedTotal);
+      const tanpaKet = summary.alpa + unrecordedMissed;
+      const totalTidakHadir = summary.sakit + summary.izin + tanpaKet;
+      const denom = Math.max(1, elapsedStats.effectiveDays);
+      const pct =
+        elapsedStats.effectiveDays > 0
+          ? Math.min(100, Math.round((summary.hadir / denom) * 100))
+          : 0;
+
       return {
         nama: st.namaLengkap,
         nis: st.nis,
         sesi: sessionMap.get(st.sesiId) ?? st.sesiId,
-        jumlahHadir: hadir,
-        jumlahTidakHadir: tidakHadir,
+        jumlahHadir: summary.hadir,
+        jumlahSakit: summary.sakit,
+        jumlahIzin: summary.izin,
+        jumlahTanpaKeterangan: tanpaKet,
+        jumlahTidakHadir: totalTidakHadir,
         persentaseKehadiran: pct,
+        catatan: summary.catatan,
       };
     });
+
+  return {
+    rows,
+    effectiveDays: fullStats.effectiveDays,
+    holidayCount: fullStats.holidayCount,
+  };
 }
 
 export function buildMonthlyReport(
@@ -215,32 +351,68 @@ export function buildMonthlyReport(
   sessions: Session[],
   records: AttendanceRecord[],
   yearMonth: string, // YYYY-MM
-  expectedMonthlyDays = 24,
-): MonthlyReportRow[] {
+  holidays: Holiday[] = [],
+  capTodayIso?: string,
+): {
+  rows: MonthlyReportRow[];
+  effectiveMonthDays: number;
+  effectiveElapsedDays: number;
+  holidayCount: number;
+} {
   const sessionMap = new Map(sessions.map((s) => [s.idSesi, s.namaSesi]));
-  const countMap = new Map<string, number>();
+  const recordsByNis = new Map<string, AttendanceRecord[]>();
 
   for (const r of records) {
     if (r.tanggal.startsWith(yearMonth)) {
-      countMap.set(r.nis, (countMap.get(r.nis) ?? 0) + 1);
+      const list = recordsByNis.get(r.nis) ?? [];
+      list.push(r);
+      recordsByNis.set(r.nis, list);
     }
   }
 
-  return students
+  const { startDate, endDate } = getMonthDateRange(yearMonth);
+  const fullStats = countEffectiveCourseDays(startDate, endDate, holidays);
+  const effectiveEnd = capTodayIso && capTodayIso < endDate ? capTodayIso : endDate;
+  const elapsedStats =
+    effectiveEnd >= startDate
+      ? countEffectiveCourseDays(startDate, effectiveEnd, holidays)
+      : { effectiveDays: 0, weekdayCount: 0, holidayCount: 0 };
+
+  const rows = students
     .filter((s) => s.status === 'Aktif')
     .map((st) => {
-      const hadir = countMap.get(st.nis) ?? 0;
-      const tidakHadir = Math.max(0, expectedMonthlyDays - hadir);
+      const stRecords = recordsByNis.get(st.nis) ?? [];
+      const summary = summarizeAbsenceReasons(stRecords);
+      const recordedTotal = summary.hadir + summary.sakit + summary.izin + summary.alpa;
+      const unrecordedMissed = Math.max(0, elapsedStats.effectiveDays - recordedTotal);
+      const tanpaKet = summary.alpa + unrecordedMissed;
+      const totalTidakHadir = summary.sakit + summary.izin + tanpaKet;
       const kuota = st.kuotaKehadiran || 70;
-      const pct = Math.min(100, Math.round((hadir / expectedMonthlyDays) * 100));
+      const denom = Math.max(1, elapsedStats.effectiveDays);
+      const pct =
+        elapsedStats.effectiveDays > 0
+          ? Math.min(100, Math.round((summary.hadir / denom) * 100))
+          : 0;
+
       return {
         nama: st.namaLengkap,
         nis: st.nis,
         sesi: sessionMap.get(st.sesiId) ?? st.sesiId,
-        jumlahHadir: hadir,
-        jumlahTidakHadir: tidakHadir,
+        jumlahHadir: summary.hadir,
+        jumlahSakit: summary.sakit,
+        jumlahIzin: summary.izin,
+        jumlahTanpaKeterangan: tanpaKet,
+        jumlahTidakHadir: totalTidakHadir,
         kuotaKehadiran: kuota,
         persentaseKehadiran: pct,
+        catatan: summary.catatan,
       };
     });
+
+  return {
+    rows,
+    effectiveMonthDays: fullStats.effectiveDays,
+    effectiveElapsedDays: elapsedStats.effectiveDays,
+    holidayCount: fullStats.holidayCount,
+  };
 }

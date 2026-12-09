@@ -4,6 +4,7 @@ import {
   buildDailyReport,
   buildMonthlyReport,
   buildWeeklyReport,
+  isCourseWeekday,
 } from '../src/utils/attendanceLogic.ts';
 import { resolveSafeUploadPath, uploadStudentPhoto } from './cloudinary.ts';
 import { dataStore } from './dataStore.ts';
@@ -42,6 +43,94 @@ export function createApiApp(): Express {
     });
     res.status(result.statusHttp).json(result.body);
   });
+
+  // ==================== MANUAL ATTENDANCE ====================
+  app.get('/api/attendance/by-date', async (req: Request, res: Response) => {
+    try {
+      const date = String(req.query.date ?? getWitaNowParts().tanggal);
+      const data = await dataStore.getAttendanceByDate(date);
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal memuat presensi harian.',
+      });
+    }
+  });
+
+  app.post('/api/attendance/manual', async (req: Request, res: Response) => {
+    try {
+      const record = await dataStore.recordManualAttendance(req.body);
+      res.status(200).json({ record });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan presensi manual.',
+      });
+    }
+  });
+
+  const handleDeleteManualAttendance = async (req: Request, res: Response) => {
+    try {
+      const idAbsensi = String(
+        req.params.id ?? req.query.idAbsensi ?? req.body?.idAbsensi ?? '',
+      );
+      if (!idAbsensi) {
+        res.status(400).json({ error: 'ID presensi wajib diisi.' });
+        return;
+      }
+      await dataStore.deleteAttendanceRecord(idAbsensi);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menghapus catatan presensi.',
+      });
+    }
+  };
+
+  app.delete('/api/attendance/manual', handleDeleteManualAttendance);
+  app.delete('/api/attendance/manual/:id', handleDeleteManualAttendance);
+
+  // ==================== HOLIDAYS ====================
+  app.get('/api/holidays', async (req: Request, res: Response) => {
+    try {
+      const month = req.query.month ? String(req.query.month) : undefined;
+      const holidays = await dataStore.getHolidays(month);
+      res.json({ holidays });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal memuat daftar libur.',
+      });
+    }
+  });
+
+  app.post('/api/holidays', async (req: Request, res: Response) => {
+    try {
+      const holiday = await dataStore.addHoliday(req.body);
+      res.status(201).json({ holiday });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menambah tanggal libur.',
+      });
+    }
+  });
+
+  const handleDeleteHoliday = async (req: Request, res: Response) => {
+    try {
+      const idLibur = String(req.params.id ?? req.query.idLibur ?? req.body?.idLibur ?? '');
+      if (!idLibur) {
+        res.status(400).json({ error: 'ID Libur wajib diisi.' });
+        return;
+      }
+      await dataStore.deleteHoliday(idLibur);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menghapus tanggal libur.',
+      });
+    }
+  };
+
+  app.delete('/api/holidays', handleDeleteHoliday);
+  app.delete('/api/holidays/:id', handleDeleteHoliday);
 
   // ==================== DASHBOARD ====================
   app.get('/api/dashboard', async (_req: Request, res: Response) => {
@@ -212,27 +301,64 @@ export function createApiApp(): Express {
     try {
       const type = String(req.query.type ?? 'harian');
       const now = getWitaNowParts();
-      const { students, sessions, attendance } = await dataStore.getAllRecordsForReports();
+      const { students, sessions, attendance, holidays } =
+        await dataStore.getAllRecordsForReports();
 
       if (type === 'harian') {
         const date = String(req.query.date ?? now.tanggal);
         const rows = buildDailyReport(attendance, date);
-        res.json({ type, date, rows });
+        const holiday = holidays.find((h) => h.tanggal === date) ?? null;
+        res.json({
+          type,
+          date,
+          isWeekday: isCourseWeekday(date),
+          holiday,
+          rows,
+        });
         return;
       }
 
       if (type === 'mingguan') {
         const endDate = String(req.query.endDate ?? now.tanggal);
         const startDate = String(req.query.startDate ?? getWitaDateOffset(-6));
-        const rows = buildWeeklyReport(students, sessions, attendance, startDate, endDate);
-        res.json({ type, startDate, endDate, rows });
+        const weekly = buildWeeklyReport(
+          students,
+          sessions,
+          attendance,
+          startDate,
+          endDate,
+          holidays,
+          now.tanggal,
+        );
+        res.json({
+          type,
+          startDate,
+          endDate,
+          effectiveDays: weekly.effectiveDays,
+          holidayCount: weekly.holidayCount,
+          rows: weekly.rows,
+        });
         return;
       }
 
       if (type === 'bulanan') {
         const yearMonth = String(req.query.month ?? now.tanggal.slice(0, 7));
-        const rows = buildMonthlyReport(students, sessions, attendance, yearMonth);
-        res.json({ type, month: yearMonth, rows });
+        const monthly = buildMonthlyReport(
+          students,
+          sessions,
+          attendance,
+          yearMonth,
+          holidays,
+          now.tanggal,
+        );
+        res.json({
+          type,
+          month: yearMonth,
+          effectiveMonthDays: monthly.effectiveMonthDays,
+          effectiveElapsedDays: monthly.effectiveElapsedDays,
+          holidayCount: monthly.holidayCount,
+          rows: monthly.rows,
+        });
         return;
       }
 
@@ -248,15 +374,24 @@ export function createApiApp(): Express {
         const riwayat = attendance
           .filter((r) => r.nis === student.nis)
           .sort((a, b) => `${b.tanggal} ${b.waktuScan}`.localeCompare(`${a.tanggal} ${a.waktuScan}`));
+        const totalKehadiran = riwayat.filter((r) => r.statusKehadiran === 'Hadir').length;
+        const totalSakit = riwayat.filter((r) => r.statusKehadiran === 'Sakit').length;
+        const totalIzin = riwayat.filter((r) => r.statusKehadiran === 'Izin').length;
+        const totalTanpaKeterangan = riwayat.filter(
+          (r) => r.statusKehadiran === 'Tanpa Keterangan',
+        ).length;
         const kuota = student.kuotaKehadiran || 70;
-        const persentaseKuota = Math.min(100, Math.round((riwayat.length / kuota) * 100));
+        const persentaseKuota = Math.min(100, Math.round((totalKehadiran / kuota) * 100));
 
         res.json({
           type,
           detail: {
             student,
             namaSesi: sessionObj?.namaSesi ?? student.sesiId,
-            totalKehadiran: riwayat.length,
+            totalKehadiran,
+            totalSakit,
+            totalIzin,
+            totalTanpaKeterangan,
             persentaseKuota,
             riwayat,
           },

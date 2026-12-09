@@ -2,13 +2,22 @@ import React from 'react';
 import {
   Building2,
   CalendarClock,
+  CalendarOff,
+  ClipboardCheck,
   FileSpreadsheet,
   LayoutDashboard,
   Users,
   X,
 } from 'lucide-react';
 
-export type NavKey = 'dashboard' | 'students' | 'sessions' | 'reports' | 'profile';
+export type NavKey =
+  | 'dashboard'
+  | 'manual'
+  | 'students'
+  | 'sessions'
+  | 'holidays'
+  | 'reports'
+  | 'profile';
 
 interface SidebarProps {
   activeNav: NavKey;
@@ -20,8 +29,10 @@ interface SidebarProps {
 
 const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: React.FC<{ className?: string }> }> = [
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { key: 'manual', label: 'Presensi Manual', icon: ClipboardCheck },
   { key: 'students', label: 'Peserta Didik', icon: Users },
   { key: 'sessions', label: 'Sesi Kursus', icon: CalendarClock },
+  { key: 'holidays', label: 'Tanggal Libur', icon: CalendarOff },
   { key: 'reports', label: 'Rekap Kehadiran', icon: FileSpreadsheet },
   { key: 'profile', label: 'Profil Kursus', icon: Building2 },
 ];

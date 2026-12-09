@@ -26,6 +26,8 @@ export interface Session {
   jumlahPeserta?: number;
 }
 
+export type AttendanceStatus = 'Hadir' | 'Sakit' | 'Izin' | 'Tanpa Keterangan';
+
 export interface AttendanceRecord {
   idAbsensi: string;
   tanggal: string;
@@ -34,9 +36,17 @@ export interface AttendanceRecord {
   namaLengkap: string;
   idSesi: string;
   namaSesi: string;
-  statusKehadiran: 'Hadir';
+  statusKehadiran: AttendanceStatus;
+  keterangan?: string;
   createdAt: string;
   fotoUrl?: string;
+}
+
+export interface Holiday {
+  idLibur: string;
+  tanggal: string;
+  keterangan: string;
+  createdAt: string;
 }
 
 export interface CourseProfile {
@@ -119,6 +129,8 @@ export interface SessionDashboardStats {
     nis: string;
     namaLengkap: string;
     jumlahKehadiran: number;
+    statusHariIni?: AttendanceStatus;
+    keterangan?: string;
   }>;
 }
 
@@ -151,7 +163,8 @@ export interface DailyReportRow {
   nis: string;
   sesi: string;
   jamHadir: string;
-  status: string;
+  status: AttendanceStatus;
+  keterangan: string;
 }
 
 export interface WeeklyReportRow {
@@ -159,8 +172,12 @@ export interface WeeklyReportRow {
   nis: string;
   sesi: string;
   jumlahHadir: number;
+  jumlahSakit: number;
+  jumlahIzin: number;
+  jumlahTanpaKeterangan: number;
   jumlahTidakHadir: number;
   persentaseKehadiran: number;
+  catatan: string;
 }
 
 export interface MonthlyReportRow {
@@ -168,15 +185,22 @@ export interface MonthlyReportRow {
   nis: string;
   sesi: string;
   jumlahHadir: number;
+  jumlahSakit: number;
+  jumlahIzin: number;
+  jumlahTanpaKeterangan: number;
   jumlahTidakHadir: number;
   kuotaKehadiran: number;
   persentaseKehadiran: number;
+  catatan: string;
 }
 
 export interface StudentDetailReport {
   student: Student;
   namaSesi: string;
   totalKehadiran: number;
+  totalSakit: number;
+  totalIzin: number;
+  totalTanpaKeterangan: number;
   persentaseKuota: number;
   riwayat: AttendanceRecord[];
 }

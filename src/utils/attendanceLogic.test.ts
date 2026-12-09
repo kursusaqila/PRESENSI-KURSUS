@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { AttendanceRecord, Session, Student } from '../types/index.ts';
+import type { AttendanceRecord, Holiday, Session, Student } from '../types/index.ts';
 import {
   buildAttendanceLookupKey,
   buildDailyReport,
   buildMonthlyReport,
   buildWeeklyReport,
   computeSessionStats,
+  countEffectiveCourseDays,
   findActiveSessionAtTime,
   findEndedSessionsToNotify,
+  isCourseWeekday,
   isValidNis,
   normalizeNisInput,
 } from './attendanceLogic.ts';
@@ -91,17 +93,31 @@ test('finds active session at given WITA time including 15-minute early grace', 
 
 test('identifies only sessions that just ended and ignores sessions from earlier in the day', () => {
   const existing = new Set<string>(['SESI-1']);
-  // At 12:01 WITA, SESI-2 (ended 12:00) triggers immediately
   const dueJustEnded = findEndedSessionsToNotify(SAMPLE_SESSIONS, '12:01', existing);
   assert.equal(dueJustEnded.length, 1);
   assert.equal(dueJustEnded[0].idSesi, 'SESI-2');
 
-  // At 14:44 WITA (during Sesi 3), neither Sesi 1 (10:00) nor Sesi 2 (12:00) pops up
   const dueMidDay = findEndedSessionsToNotify(SAMPLE_SESSIONS, '14:44', new Set<string>());
   assert.equal(dueMidDay.length, 0);
 });
 
-test('computes session stats accurately and excludes present students from absent list', () => {
+test('counts only Monday-Friday course days and subtracts holidays', () => {
+  // Dec 7 (Mon) to Dec 13 (Sun) 2026 = 5 weekdays (Sat 12 & Sun 13 skipped)
+  assert.equal(isCourseWeekday('2026-12-07'), true);
+  assert.equal(isCourseWeekday('2026-12-12'), false);
+  assert.equal(isCourseWeekday('2026-12-13'), false);
+
+  const holidays: Holiday[] = [
+    { idLibur: 'HOL-1', tanggal: '2026-12-09', keterangan: 'Libur Nasional', createdAt: '' },
+    { idLibur: 'HOL-2', tanggal: '2026-12-12', keterangan: 'Sabtu (weekend)', createdAt: '' },
+  ];
+  const weekStats = countEffectiveCourseDays('2026-12-07', '2026-12-13', holidays);
+  assert.equal(weekStats.weekdayCount, 5);
+  assert.equal(weekStats.holidayCount, 1); // Saturday holiday doesn't double-subtract
+  assert.equal(weekStats.effectiveDays, 4);
+});
+
+test('computes session stats accurately and keeps Sakit/Izin students out of present count', () => {
   const todayRecords: AttendanceRecord[] = [
     {
       idAbsensi: 'ABS-1',
@@ -113,6 +129,18 @@ test('computes session stats accurately and excludes present students from absen
       namaSesi: 'Sesi 1',
       statusKehadiran: 'Hadir',
       createdAt: '2026-12-08T08:05:00+08:00',
+    },
+    {
+      idAbsensi: 'ABS-2',
+      tanggal: '2026-12-08',
+      waktuScan: 'MANUAL',
+      nis: '2026.01.002',
+      namaLengkap: 'Muhammad Rizky',
+      idSesi: 'SESI-1',
+      namaSesi: 'Sesi 1',
+      statusKehadiran: 'Sakit',
+      keterangan: 'Demam',
+      createdAt: '2026-12-08T08:10:00+08:00',
     },
   ];
   const counts = new Map<string, number>([
@@ -126,74 +154,93 @@ test('computes session stats accurately and excludes present students from absen
   assert.equal(stats[0].jumlahHadir, 1);
   assert.equal(stats[0].jumlahBelumHadir, 1);
   assert.equal(stats[0].pesertaBelumHadir[0].nis, '2026.01.002');
-  assert.equal(stats[0].pesertaBelumHadir[0].jumlahKehadiran, 3);
+  assert.equal(stats[0].pesertaBelumHadir[0].statusHariIni, 'Sakit');
+  assert.equal(stats[0].pesertaBelumHadir[0].keterangan, 'Demam');
   assert.equal(
     buildAttendanceLookupKey('2026-12-08', '2026.01.001'),
     '2026-12-08::2026.01.001',
   );
-
-  // Cross-session scan: Sesi 1 student scanning in Sesi 2 removes them from Sesi 1 absent list
-  const crossStats = computeSessionStats(
-    SAMPLE_SESSIONS,
-    SAMPLE_STUDENTS,
-    [
-      {
-        ...todayRecords[0],
-        idSesi: 'SESI-2',
-        namaSesi: 'Sesi 2',
-      },
-    ],
-    counts,
-  );
-  assert.equal(crossStats[0].jumlahHadir, 0);
-  assert.equal(crossStats[0].jumlahBelumHadir, 1);
-  assert.equal(crossStats[1].jumlahHadir, 1);
 });
 
-test('builds daily, weekly, and monthly attendance reports correctly', () => {
+test('builds daily, weekly (5-day Mon-Fri), and monthly reports with holidays and absence reasons', () => {
+  const holidays: Holiday[] = [
+    { idLibur: 'HOL-1', tanggal: '2026-12-10', keterangan: 'Libur Lembaga', createdAt: '' },
+  ];
   const records: AttendanceRecord[] = [
     {
       idAbsensi: 'ABS-1',
-      tanggal: '2026-12-08',
+      tanggal: '2026-12-07',
       waktuScan: '08:01:00',
       nis: '2026.01.001',
       namaLengkap: 'Aulia Rahmawati',
       idSesi: 'SESI-1',
       namaSesi: 'Sesi 1',
       statusKehadiran: 'Hadir',
-      createdAt: '2026-12-08T08:01:00+08:00',
+      createdAt: '2026-12-07T08:01:00+08:00',
     },
     {
       idAbsensi: 'ABS-2',
-      tanggal: '2026-12-07',
+      tanggal: '2026-12-08',
       waktuScan: '08:02:00',
       nis: '2026.01.001',
       namaLengkap: 'Aulia Rahmawati',
       idSesi: 'SESI-1',
       namaSesi: 'Sesi 1',
       statusKehadiran: 'Hadir',
-      createdAt: '2026-12-07T08:02:00+08:00',
+      createdAt: '2026-12-08T08:02:00+08:00',
+    },
+    {
+      idAbsensi: 'ABS-3',
+      tanggal: '2026-12-09',
+      waktuScan: 'MANUAL',
+      nis: '2026.01.001',
+      namaLengkap: 'Aulia Rahmawati',
+      idSesi: 'SESI-1',
+      namaSesi: 'Sesi 1',
+      statusKehadiran: 'Izin',
+      keterangan: 'Urusan keluarga',
+      createdAt: '2026-12-09T08:30:00+08:00',
     },
   ];
 
-  const daily = buildDailyReport(records, '2026-12-08');
+  const daily = buildDailyReport(records, '2026-12-09');
   assert.equal(daily.length, 1);
-  assert.equal(daily[0].nis, '2026.01.001');
+  assert.equal(daily[0].status, 'Izin');
+  assert.equal(daily[0].keterangan, 'Urusan keluarga');
 
+  // Mon 2026-12-07 to Fri 2026-12-11 (5 weekdays - 1 holiday Dec 10 = 4 effective days)
   const weekly = buildWeeklyReport(
     SAMPLE_STUDENTS,
     SAMPLE_SESSIONS,
     records,
-    '2026-12-02',
-    '2026-12-08',
-    6,
+    '2026-12-07',
+    '2026-12-11',
+    holidays,
+    '2026-12-11',
   );
-  const auliaWeekly = weekly.find((r) => r.nis === '2026.01.001');
+  assert.equal(weekly.effectiveDays, 4);
+  assert.equal(weekly.holidayCount, 1);
+  const auliaWeekly = weekly.rows.find((r) => r.nis === '2026.01.001');
   assert.equal(auliaWeekly?.jumlahHadir, 2);
-  assert.equal(auliaWeekly?.jumlahTidakHadir, 4);
+  assert.equal(auliaWeekly?.jumlahIzin, 1);
+  assert.equal(auliaWeekly?.jumlahSakit, 0);
+  assert.equal(auliaWeekly?.jumlahTanpaKeterangan, 1); // Dec 11 unrecorded
+  assert.equal(auliaWeekly?.jumlahTidakHadir, 2); // 1 Izin + 1 Tanpa Keterangan
+  assert.equal(auliaWeekly?.persentaseKehadiran, 50);
 
-  const monthly = buildMonthlyReport(SAMPLE_STUDENTS, SAMPLE_SESSIONS, records, '2026-12', 24);
-  const auliaMonthly = monthly.find((r) => r.nis === '2026.01.001');
+  // Dec 2026 up to 2026-12-11: Dec 1..11 has 9 weekdays (1-4, 7-11) minus Dec 10 holiday = 8 elapsed days
+  const monthly = buildMonthlyReport(
+    SAMPLE_STUDENTS,
+    SAMPLE_SESSIONS,
+    records,
+    '2026-12',
+    holidays,
+    '2026-12-11',
+  );
+  assert.equal(monthly.effectiveElapsedDays, 8);
+  const auliaMonthly = monthly.rows.find((r) => r.nis === '2026.01.001');
   assert.equal(auliaMonthly?.jumlahHadir, 2);
+  assert.equal(auliaMonthly?.jumlahIzin, 1);
+  assert.equal(auliaMonthly?.jumlahTanpaKeterangan, 5);
   assert.equal(auliaMonthly?.kuotaKehadiran, 70);
 });

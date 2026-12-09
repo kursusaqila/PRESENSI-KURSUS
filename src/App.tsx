@@ -7,11 +7,17 @@ import { api } from './services/api.ts';
 import type { CourseProfile, SessionNotification } from './types/index.ts';
 
 // Lazy-load secondary administration pages so Dashboard & Barcode Scanner load immediately
+const ManualAttendancePage = lazy(() =>
+  import('./pages/ManualAttendancePage.tsx').then((m) => ({ default: m.ManualAttendancePage })),
+);
 const StudentsPage = lazy(() =>
   import('./pages/StudentsPage.tsx').then((m) => ({ default: m.StudentsPage })),
 );
 const SessionsPage = lazy(() =>
   import('./pages/SessionsPage.tsx').then((m) => ({ default: m.SessionsPage })),
+);
+const HolidaysPage = lazy(() =>
+  import('./pages/HolidaysPage.tsx').then((m) => ({ default: m.HolidaysPage })),
 );
 const ReportsPage = lazy(() =>
   import('./pages/ReportsPage.tsx').then((m) => ({ default: m.ReportsPage })),
@@ -22,8 +28,10 @@ const ProfilePage = lazy(() =>
 
 const PAGE_TITLES: Record<NavKey, string> = {
   dashboard: 'Dashboard Presensi',
+  manual: 'Presensi Manual',
   students: 'Peserta Didik',
   sessions: 'Sesi Kursus',
+  holidays: 'Tanggal Libur',
   reports: 'Rekap Kehadiran',
   profile: 'Profil Kursus',
 };
@@ -106,9 +114,16 @@ export default function App() {
                 </div>
               }
             >
+              {activeNav === 'manual' && <ManualAttendancePage />}
               {activeNav === 'students' && <StudentsPage logoUrl={logoUrl} />}
               {activeNav === 'sessions' && <SessionsPage />}
-              {activeNav === 'reports' && <ReportsPage profile={profile} />}
+              {activeNav === 'holidays' && <HolidaysPage />}
+              {activeNav === 'reports' && (
+                <ReportsPage
+                  profile={profile}
+                  onManageHolidays={() => setActiveNav('holidays')}
+                />
+              )}
               {activeNav === 'profile' && (
                 <ProfilePage onProfileUpdated={(p) => setProfile(p)} />
               )}
