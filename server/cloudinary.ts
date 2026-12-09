@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const ALLOWED_MIME: Record<string, string> = {
@@ -10,7 +11,18 @@ const ALLOWED_MIME: Record<string, string> = {
 };
 
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB
-const UPLOAD_DIR = path.resolve(process.cwd(), '.data', 'uploads');
+
+function getUploadBaseDir(): string {
+  const isReadOnlyRoot = Boolean(
+    process.env.VERCEL ||
+      process.env.VERCEL_ENV ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.cwd() === '/var/task',
+  );
+  return isReadOnlyRoot
+    ? path.join(os.tmpdir(), 'aqila-uploads')
+    : path.resolve(process.cwd(), '.data', 'uploads');
+}
 
 export function isCloudinaryConfigured(): boolean {
   return Boolean(
@@ -21,10 +33,11 @@ export function isCloudinaryConfigured(): boolean {
 }
 
 export function getLocalUploadDir(): string {
-  if (!fs.existsSync(UPLOAD_DIR)) {
-    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  const dir = getUploadBaseDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
-  return UPLOAD_DIR;
+  return dir;
 }
 
 export function resolveSafeUploadPath(filename: string): string | null {

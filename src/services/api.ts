@@ -11,6 +11,22 @@ import type {
   Student,
 } from '../types/index.ts';
 
+async function parseJsonSafe<T>(res: Response): Promise<T> {
+  const text = await res.text();
+  if (!text) return {} as T;
+  const trimmed = text.trim();
+  if (trimmed.startsWith('<')) {
+    throw new Error(
+      `Server mengembalikan halaman HTML (HTTP ${res.status}), bukan data JSON. Silakan coba muat ulang.`,
+    );
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    throw new Error(`Respons server tidak valid (HTTP ${res.status}).`);
+  }
+}
+
 async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (!headers.has('Content-Type') && init.body) {
@@ -18,8 +34,7 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   }
 
   const res = await fetch(url, { ...init, headers });
-  const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
+  const data = await parseJsonSafe<Record<string, any>>(res);
   if (!res.ok) {
     const err = new Error(data.error ?? data.message ?? `HTTP ${res.status}`);
     (err as Error & { status?: number; payload?: unknown }).status = res.status;
@@ -44,8 +59,19 @@ export const api = {
       body: JSON.stringify(payload),
     });
 
-    const data = (await res.json()) as ScanResponse;
-    return data;
+    try {
+      return await parseJsonSafe<ScanResponse>(res);
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'SERVER_ERROR',
+        message: 'KONEKSI TERGANGGU. PRESENSI BELUM TERCATAT.',
+        subMessage:
+          err instanceof Error
+            ? err.message
+            : 'Periksa jaringan atau server backend lalu pindai kembali.',
+      };
+    }
   },
 
   getDashboard: () => apiFetch<DashboardData>('/api/dashboard'),

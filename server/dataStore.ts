@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   AttendanceRecord,
@@ -27,8 +28,22 @@ import { createInitialSeedData, type DatabaseSnapshot, type StoredAdmin } from '
 import { SHEET_SCHEMAS, sheetsClient } from './sheetsClient.ts';
 import { getWitaNowParts } from './wita.ts';
 
-const LOCAL_DB_DIR = path.resolve(process.cwd(), '.data');
-const LOCAL_DB_PATH = path.resolve(LOCAL_DB_DIR, 'aqila-db.json');
+function getLocalDbDir(): string {
+  const isReadOnlyRoot = Boolean(
+    process.env.VERCEL ||
+      process.env.VERCEL_ENV ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.cwd() === '/var/task',
+  );
+  return isReadOnlyRoot
+    ? path.join(os.tmpdir(), 'aqila-data')
+    : path.resolve(process.cwd(), '.data');
+}
+
+function getLocalDbPath(): string {
+  return path.join(getLocalDbDir(), 'aqila-db.json');
+}
+
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const IDEMPOTENCY_TTL_MS = 60 * 1000;
 
@@ -92,23 +107,29 @@ class AttendanceDataStore {
   }
 
   private saveLocalFile(): void {
-    if (!fs.existsSync(LOCAL_DB_DIR)) {
-      fs.mkdirSync(LOCAL_DB_DIR, { recursive: true });
+    try {
+      const dbDir = getLocalDbDir();
+      if (!fs.existsSync(dbDir)) {
+        fs.mkdirSync(dbDir, { recursive: true });
+      }
+      const snapshot: DatabaseSnapshot = {
+        students: this.students.map(({ totalKehadiran: _omit, ...rest }) => rest),
+        sessions: this.sessions,
+        attendance: this.attendance,
+        holidays: this.holidays,
+        profile: this.profile,
+        notifications: this.notifications,
+        admins: this.admins,
+      };
+      fs.writeFileSync(getLocalDbPath(), JSON.stringify(snapshot, null, 2), 'utf8');
+    } catch {
+      // Keep in-memory snapshot working if filesystem is strictly read-only
     }
-    const snapshot: DatabaseSnapshot = {
-      students: this.students.map(({ totalKehadiran: _omit, ...rest }) => rest),
-      sessions: this.sessions,
-      attendance: this.attendance,
-      holidays: this.holidays,
-      profile: this.profile,
-      notifications: this.notifications,
-      admins: this.admins,
-    };
-    fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(snapshot, null, 2), 'utf8');
   }
 
   private loadFromLocalFile(): void {
-    if (!fs.existsSync(LOCAL_DB_PATH)) {
+    const dbPath = getLocalDbPath();
+    if (!fs.existsSync(dbPath)) {
       const seed = createInitialSeedData();
       this.students = seed.students;
       this.sessions = seed.sessions;
@@ -121,7 +142,7 @@ class AttendanceDataStore {
       this.saveLocalFile();
       return;
     }
-    const raw = fs.readFileSync(LOCAL_DB_PATH, 'utf8');
+    const raw = fs.readFileSync(dbPath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DatabaseSnapshot>;
     const seed = createInitialSeedData();
     this.students = parsed.students ?? seed.students;

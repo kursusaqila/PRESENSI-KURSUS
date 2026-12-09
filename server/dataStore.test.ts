@@ -141,3 +141,26 @@ test('manual attendance statuses, upgrade on scan, and monthly holiday managemen
   const remainingHolidays = await dataStore.getHolidays('2026-12');
   assert.equal(remainingHolidays.length, 0);
 });
+
+test('serverless VERCEL=1 environment does not attempt to create .data inside cwd', async () => {
+  const prevVercel = process.env.VERCEL;
+  process.env.VERCEL = '1';
+  const isolatedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aqila-ro-check-'));
+  const prevCwd = process.cwd();
+  process.chdir(isolatedDir);
+  try {
+    dataStore.invalidateCache();
+    const dash = await dataStore.getDashboardData();
+    assert.ok(dash.stats.totalPesertaAktif >= 1);
+    assert.equal(fs.existsSync(path.join(isolatedDir, '.data')), false);
+  } finally {
+    process.chdir(prevCwd);
+    if (prevVercel === undefined) {
+      delete process.env.VERCEL;
+    } else {
+      process.env.VERCEL = prevVercel;
+    }
+    fs.rmSync(isolatedDir, { recursive: true, force: true });
+    dataStore.invalidateCache();
+  }
+});

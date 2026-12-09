@@ -71,6 +71,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ profile, onManageHolid
   });
   const [studentDetail, setStudentDetail] = useState<StudentDetailReport | null>(null);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     api
@@ -86,6 +87,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ profile, onManageHolid
 
   const fetchReport = useCallback(async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const query: Record<string, string> = { type: tab };
       if (tab === 'harian') query.date = date;
@@ -122,6 +124,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ profile, onManageHolid
       if (tab === 'peserta') {
         setStudentDetail(res.detail ?? null);
       }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat laporan kehadiran.');
     } finally {
       setLoading(false);
     }
@@ -487,6 +491,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ profile, onManageHolid
         {/* Report Body */}
         {loading ? (
           <div className="py-10 text-center text-sm text-[#6B584E]">Menyiapkan laporan...</div>
+        ) : errorMsg ? (
+          <div className="p-5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex flex-wrap items-center justify-between gap-3">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={fetchReport}
+              className="px-3 py-1.5 rounded-md bg-white border border-red-300 font-semibold text-red-900 hover:bg-red-100 cursor-pointer"
+            >
+              Muat Ulang
+            </button>
+          </div>
         ) : (
           <>
             {tab === 'harian' && (

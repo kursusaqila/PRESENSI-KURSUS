@@ -31,6 +31,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
   const [sesiFilter, setSesiFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
@@ -41,6 +42,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const [studRes, sessRes] = await Promise.all([
         api.getStudents({
@@ -56,6 +58,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
       setTotal(studRes.total);
       setTotalPages(studRes.totalPages);
       setSessions(sessRes.sessions);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat data peserta.');
     } finally {
       setLoading(false);
     }
@@ -71,9 +75,13 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
   const sessionMap = new Map(sessions.map((s) => [s.idSesi, s.namaSesi]));
 
   const handleToggleStatus = async (student: Student) => {
-    const nextStatus = student.status === 'Aktif' ? 'Tidak Aktif' : 'Aktif';
-    await api.updateStudent(student.id, { status: nextStatus });
-    loadData();
+    try {
+      const nextStatus = student.status === 'Aktif' ? 'Tidak Aktif' : 'Aktif';
+      await api.updateStudent(student.id, { status: nextStatus });
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengubah status peserta.');
+    }
   };
 
   return (
@@ -140,6 +148,19 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
           <span>Tambah Peserta</span>
         </button>
       </div>
+
+      {errorMsg && (
+        <div className="bg-red-50 border border-red-200 text-red-900 rounded-xl px-4 py-3 text-xs flex items-center justify-between gap-3 no-print">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={loadData}
+            className="px-3 py-1 rounded-md bg-white border border-red-300 font-semibold hover:bg-red-100 cursor-pointer"
+          >
+            Muat Ulang
+          </button>
+        </div>
+      )}
 
       {/* Directory Table */}
       <div className="bg-white border border-[#E5DBD5] rounded-xl overflow-hidden no-print">

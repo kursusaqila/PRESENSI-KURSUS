@@ -444,5 +444,27 @@ export function createApiApp(): Express {
     }
   });
 
+  // Never let unmatched or errored /api/* requests fall through to Vite HTML fallback
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });
+  });
+
+  app.use(
+    (
+      err: unknown,
+      req: Request,
+      res: Response,
+      next: (err?: unknown) => void,
+    ) => {
+      if (req.path.startsWith('/api')) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Terjadi kesalahan pada server API.',
+        });
+        return;
+      }
+      next(err);
+    },
+  );
+
   return app;
 }
