@@ -1,0 +1,334 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
+import { api } from '../services/api.ts';
+import type {
+  DashboardData,
+  ScanResponse,
+  Session,
+  SessionNotification,
+} from '../types/index.ts';
+import { BarcodeScannerHero } from '../components/BarcodeScannerHero.tsx';
+import { CameraBarcodeModal } from '../components/CameraBarcodeModal.tsx';
+import { ScanResultPanel } from '../components/ScanResultPanel.tsx';
+import { StudentAvatar } from '../components/StudentAvatar.tsx';
+
+interface DashboardPageProps {
+  onPendingNotifications: (items: SessionNotification[]) => void;
+  hasBlockingModal: boolean;
+}
+
+export const DashboardPage: React.FC<DashboardPageProps> = ({
+  onPendingNotifications,
+  hasBlockingModal,
+}) => {
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [scanResult, setScanResult] = useState<ScanResponse | null>(null);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [selectedSessionMode, setSelectedSessionMode] = useState('AUTO');
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+
+  const fetchDashboard = useCallback(async () => {
+    try {
+      const [dash, sessRes] = await Promise.all([api.getDashboard(), api.getSessions()]);
+      setDashboard(dash);
+      setSessions(sessRes.sessions);
+      onPendingNotifications(dash.pendingNotifications);
+    } catch {
+      // Keep previous data on transient poll error
+    } finally {
+      setLoading(false);
+    }
+  }, [onPendingNotifications]);
+
+  useEffect(() => {
+    fetchDashboard();
+    const pollId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchDashboard();
+      }
+    }, 12_000);
+    return () => window.clearInterval(pollId);
+  }, [fetchDashboard]);
+
+  const handleScan = useCallback(
+    async (nis: string) => {
+      setScanBusy(true);
+      const idempotencyKey = `${nis}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      try {
+        const res = await api.scanBarcode({
+          nis,
+          idempotencyKey,
+          sessionIdOverride: selectedSessionMode,
+        });
+        setScanResult(res);
+
+        // Immediately update local dashboard counts & list on confirmed BERHASIL_ABSEN
+        if (res.ok && res.code === 'BERHASIL_ABSEN' && res.record) {
+          const newRec = res.record;
+          setDashboard((prev) => {
+            if (!prev) return prev;
+            const alreadyInList = prev.hadirHariIniList.some(
+              (r) => r.idAbsensi === newRec.idAbsensi,
+            );
+            if (alreadyInList) return prev;
+
+            const updatedList = [newRec, ...prev.hadirHariIniList];
+            const updatedSessionStats = prev.sessionStats.map((st) => {
+              const nextAbsent = st.pesertaBelumHadir.filter((a) => a.nis !== newRec.nis);
+              return {
+                ...st,
+                jumlahHadir: st.idSesi === newRec.idSesi ? st.jumlahHadir + 1 : st.jumlahHadir,
+                jumlahBelumHadir: nextAbsent.length,
+                pesertaBelumHadir: nextAbsent,
+              };
+            });
+
+            return {
+              ...prev,
+              stats: {
+                ...prev.stats,
+                hadirHariIni: prev.stats.hadirHariIni + 1,
+              },
+              hadirHariIniList: updatedList,
+              sessionStats: updatedSessionStats,
+            };
+          });
+        }
+      } catch {
+        setScanResult({
+          ok: false,
+          code: 'SERVER_ERROR',
+          message: 'KONEKSI TERGANGGU. PRESENSI BELUM TERCATAT.',
+          subMessage: 'Periksa jaringan atau server backend lalu pindai kembali.',
+        });
+      } finally {
+        setScanBusy(false);
+      }
+    },
+    [selectedSessionMode],
+  );
+
+  return (
+    <div className="space-y-5">
+      {/* Top Row: Compact Minimalist Scanner + Immediate Scan Result */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        <div className="lg:col-span-4">
+          <BarcodeScannerHero
+            onScan={handleScan}
+            sessions={sessions}
+            activeSession={dashboard?.activeSession ?? null}
+            selectedSessionMode={selectedSessionMode}
+            onChangeSessionMode={setSelectedSessionMode}
+            onOpenCamera={() => setCameraOpen(true)}
+            disabled={cameraOpen || hasBlockingModal}
+          />
+        </div>
+        <div className="lg:col-span-8">
+          <ScanResultPanel result={scanResult} processing={scanBusy} />
+        </div>
+      </div>
+
+      {/* 3 Requested KPI Cards */}
+      <section aria-label="Ringkasan Statistik Hari Ini" className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="bg-white border border-[#E5DBD5] rounded-xl p-5">
+          <div className="text-xs font-semibold text-[#6B584E] uppercase tracking-wide">
+            TOTAL PESERTA AKTIF
+          </div>
+          <div className="mt-2 text-3xl font-bold text-[#62260a] font-mono tabular-nums">
+            {loading ? '—' : dashboard?.stats.totalPesertaAktif ?? 0}
+          </div>
+          <div className="mt-1 text-xs text-[#6B584E]">Peserta berstatus aktif</div>
+        </div>
+
+        <div className="bg-white border border-[#E5DBD5] rounded-xl p-5">
+          <div className="text-xs font-semibold text-[#6B584E] uppercase tracking-wide">
+            HADIR HARI INI
+          </div>
+          <div className="mt-2 text-3xl font-bold text-[#15803D] font-mono tabular-nums">
+            {loading ? '—' : dashboard?.stats.hadirHariIni ?? 0}
+          </div>
+          <div className="mt-1 text-xs text-[#6B584E]">
+            Tanggal {dashboard?.tanggal ?? '—'}
+          </div>
+        </div>
+
+        <div className="bg-white border border-[#E5DBD5] rounded-xl p-5">
+          <div className="text-xs font-semibold text-[#6B584E] uppercase tracking-wide">
+            SESI KURSUS AKTIF
+          </div>
+          <div className="mt-2 text-3xl font-bold text-[#915032] font-mono tabular-nums">
+            {loading ? '—' : dashboard?.stats.sesiKursusAktif ?? 0}
+          </div>
+          <div className="mt-1 text-xs text-[#6B584E]">
+            {dashboard?.activeSession
+              ? `Berlangsung: ${dashboard.activeSession.namaSesi}`
+              : 'Di luar jam sesi atau jeda'}
+          </div>
+        </div>
+      </section>
+
+      {/* Two-Column Attendance Lists: Today Present & Per-Session Breakdown */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* Daftar Hadir Hari Ini */}
+        <section
+          aria-label="Daftar Hadir Hari Ini"
+          className="xl:col-span-7 bg-white border border-[#E5DBD5] rounded-xl overflow-hidden"
+        >
+          <div className="px-5 py-4 border-b border-[#E5DBD5] flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-[#1F1612]">Daftar Hadir Hari Ini</h3>
+              <p className="text-xs text-[#6B584E]">Urutan berdasarkan waktu scan terbaru</p>
+            </div>
+            <div className="text-sm font-bold text-[#62260a] font-mono tabular-nums">
+              {dashboard?.hadirHariIniList.length ?? 0} Hadir
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="p-6 text-sm text-[#6B584E]">Memuat data kehadiran hari ini...</div>
+          ) : (dashboard?.hadirHariIniList.length ?? 0) === 0 ? (
+            <div className="p-8 text-center text-sm text-[#6B584E]">
+              Belum ada peserta yang melakukan presensi hari ini.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#EFE7E2] max-h-[460px] overflow-y-auto">
+              {dashboard?.hadirHariIniList.map((rec) => (
+                <div
+                  key={rec.idAbsensi}
+                  className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#FAF8F6] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <StudentAvatar
+                      src={rec.fotoUrl}
+                      name={rec.namaLengkap}
+                      sizeClass="w-10 h-10"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#1F1612] truncate">
+                        {rec.namaLengkap}
+                      </div>
+                      <div className="text-xs text-[#6B584E] flex items-center gap-2">
+                        <span className="font-mono tabular-nums">{rec.nis}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{rec.namaSesi}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-sm font-mono font-semibold text-[#15803D] tabular-nums">
+                      {rec.waktuScan}
+                    </div>
+                    <div className="text-xs text-[#6B584E]">WITA</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Statistik Sesi */}
+        <section
+          aria-label="Statistik Sesi Kursus"
+          className="xl:col-span-5 bg-white border border-[#E5DBD5] rounded-xl overflow-hidden"
+        >
+          <div className="px-5 py-4 border-b border-[#E5DBD5]">
+            <h3 className="text-base font-bold text-[#1F1612]">Statistik Sesi</h3>
+            <p className="text-xs text-[#6B584E]">Kehadiran dan daftar peserta belum hadir per sesi</p>
+          </div>
+
+          {loading ? (
+            <div className="p-6 text-sm text-[#6B584E]">Memuat statistik sesi...</div>
+          ) : (
+            <div className="divide-y divide-[#EFE7E2]">
+              {dashboard?.sessionStats.map((s) => {
+                const isExpanded = expandedSessionId === s.idSesi;
+                return (
+                  <div key={s.idSesi} className="p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-bold text-[#1F1612]">{s.namaSesi}</div>
+                        <div className="text-xs font-mono text-[#6B584E] tabular-nums">
+                          {s.jamMulai} – {s.jamSelesai} WITA
+                        </div>
+                      </div>
+                      <div className="text-right text-xs tabular-nums">
+                        <span className="font-semibold text-[#1F1612]">
+                          {s.jumlahTerdaftar} Terdaftar
+                        </span>
+                        <span className="mx-1.5 text-[#C7B7AE]">·</span>
+                        <span className="font-semibold text-[#15803D]">
+                          {s.jumlahHadir} Hadir
+                        </span>
+                        <span className="mx-1.5 text-[#C7B7AE]">·</span>
+                        <span className="font-semibold text-[#915032]">
+                          {s.jumlahBelumHadir} Belum
+                        </span>
+                      </div>
+                    </div>
+
+                    {s.pesertaBelumHadir.length > 0 && (
+                      <div className="mt-2.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedSessionId(isExpanded ? null : s.idSesi)
+                          }
+                          aria-expanded={isExpanded}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#62260a] hover:text-[#915032] cursor-pointer"
+                        >
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {isExpanded
+                              ? 'Sembunyikan daftar belum hadir'
+                              : `Lihat ${s.pesertaBelumHadir.length} peserta belum hadir`}
+                          </span>
+                        </button>
+
+                        {isExpanded && (
+                          <div className="mt-2 border border-[#EFE7E2] rounded-lg divide-y divide-[#EFE7E2] bg-[#FAF8F6]">
+                            {s.pesertaBelumHadir.map((absent) => (
+                              <div
+                                key={absent.nis}
+                                className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-medium text-[#1F1612] truncate">
+                                    {absent.namaLengkap}
+                                  </div>
+                                  <div className="font-mono text-[#6B584E] tabular-nums">
+                                    {absent.nis}
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0 font-mono tabular-nums text-[#6B584E]">
+                                  {absent.jumlahKehadiran}x hadir
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+
+      <CameraBarcodeModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onDetected={handleScan}
+      />
+    </div>
+  );
+};

@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aqila-test-'));
+const originalCwd = process.cwd();
+process.chdir(tmpDir);
+
+const { dataStore } = await import('./dataStore.ts');
+
+test.after(() => {
+  process.chdir(originalCwd);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('profile institution name and fast attendance scan lifecycle', async () => {
+  const profile = await dataStore.getProfile();
+  assert.equal(profile.namaLembaga, 'LKP AQILA SA-IJAAN');
+
+  // Scan Sesi 1 student while Mode Sesi is SESI-2 (cross-session flexibility)
+  const okScan = await dataStore.scanAttendance({
+    nis: '2026.01.001',
+    idempotencyKey: 'idem-1',
+    sessionIdOverride: 'SESI-2',
+  });
+  assert.equal(okScan.statusHttp, 200);
+  assert.equal(okScan.body.ok, true);
+  assert.equal(okScan.body.code, 'BERHASIL_ABSEN');
+  assert.equal(okScan.body.record?.idSesi, 'SESI-2');
+
+  // Idempotent retry returns same BERHASIL_ABSEN without duplicating
+  const retryScan = await dataStore.scanAttendance({
+    nis: '2026.01.001',
+    idempotencyKey: 'idem-1',
+    sessionIdOverride: 'SESI-2',
+  });
+  assert.equal(retryScan.body.code, 'BERHASIL_ABSEN');
+
+  // Second scan on the same day in the same session OR back in SESI-1 is blocked (1x per day)
+  const dupSameSession = await dataStore.scanAttendance({
+    nis: '2026.01.001',
+    idempotencyKey: 'idem-2',
+    sessionIdOverride: 'SESI-2',
+  });
+  assert.equal(dupSameSession.body.code, 'SUDAH_ABSEN');
+  assert.equal(dupSameSession.body.message, 'ANDA SUDAH PRESENSI HARI INI.');
+
+  const dupOtherSession = await dataStore.scanAttendance({
+    nis: '2026.01.001',
+    idempotencyKey: 'idem-3',
+    sessionIdOverride: 'SESI-1',
+  });
+  assert.equal(dupOtherSession.body.code, 'SUDAH_ABSEN');
+  assert.equal(dupOtherSession.body.message, 'ANDA SUDAH PRESENSI HARI INI.');
+
+  // Unknown NIS
+  const missingScan = await dataStore.scanAttendance({
+    nis: '9999.99.999',
+    sessionIdOverride: 'SESI-1',
+  });
+  assert.equal(missingScan.statusHttp, 404);
+  assert.equal(missingScan.body.code, 'TIDAK_DITEMUKAN');
+
+  // Sesi 2 student scanning in Sesi 1 is also allowed on their first scan of the day
+  const crossScanOtherWay = await dataStore.scanAttendance({
+    nis: '2026.02.001',
+    sessionIdOverride: 'SESI-1',
+  });
+  assert.equal(crossScanOtherWay.statusHttp, 200);
+  assert.equal(crossScanOtherWay.body.code, 'BERHASIL_ABSEN');
+  assert.equal(crossScanOtherWay.body.record?.idSesi, 'SESI-1');
+});
+
+test('1000+ students scale benchmark keeps scan lookup & write under 50ms locally', async () => {
+  for (let i = 1; i <= 1000; i++) {
+    const block = String(10 + Math.floor((i - 1) / 100)).padStart(2, '0');
+    const num = String(((i - 1) % 100) + 1).padStart(3, '0');
+    await dataStore.createStudent({
+      nis: `2027.${block}.${num}`,
+      namaLengkap: `Peserta Uji ${i}`,
+      sesiId: 'SESI-1',
+      kuotaKehadiran: 70,
+    });
+  }
+
+  const list = await dataStore.getStudents({ page: 1, limit: 20 });
+  assert.ok(list.total >= 1010);
+
+  const t0 = performance.now();
+  const res = await dataStore.scanAttendance({
+    nis: '2027.19.100',
+    sessionIdOverride: 'SESI-1',
+  });
+  const elapsed = performance.now() - t0;
+
+  assert.equal(res.body.code, 'BERHASIL_ABSEN');
+  assert.ok(elapsed < 50, `Expected scan under 50ms for 1010 students, took ${elapsed.toFixed(2)}ms`);
+});

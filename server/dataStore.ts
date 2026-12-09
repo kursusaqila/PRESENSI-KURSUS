@@ -1,0 +1,1106 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  AttendanceRecord,
+  CourseProfile,
+  DashboardData,
+  PaginatedStudentsResponse,
+  ScanResponse,
+  Session,
+  SessionNotification,
+  Student,
+} from '../src/types/index.ts';
+import {
+  buildAttendanceLookupKey,
+  computeSessionStats,
+  findActiveSessionAtTime,
+  findEndedSessionsToNotify,
+  isValidNis,
+  normalizeNisInput,
+} from '../src/utils/attendanceLogic.ts';
+import { isCloudinaryConfigured } from './cloudinary.ts';
+import { createInitialSeedData, type DatabaseSnapshot, type StoredAdmin } from './seedData.ts';
+import { SHEET_SCHEMAS, sheetsClient } from './sheetsClient.ts';
+import { getWitaNowParts } from './wita.ts';
+
+const LOCAL_DB_DIR = path.resolve(process.cwd(), '.data');
+const LOCAL_DB_PATH = path.resolve(LOCAL_DB_DIR, 'aqila-db.json');
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const IDEMPOTENCY_TTL_MS = 60 * 1000;
+
+class AttendanceDataStore {
+  private loadedAt = 0;
+  private initPromise: Promise<void> | null = null;
+
+  private students: Student[] = [];
+  private sessions: Session[] = [];
+  private attendance: AttendanceRecord[] = [];
+  private profile: CourseProfile = createInitialSeedData().profile;
+  private notifications: SessionNotification[] = [];
+  private admins: StoredAdmin[] = [];
+
+  // O(1) Lookup Indexes for ultra-fast barcode scanning
+  private studentsByNis = new Map<string, Student>();
+  private studentsById = new Map<string, Student>();
+  private sessionsById = new Map<string, Session>();
+  private attendanceKeySet = new Set<string>();
+  private totalCountByNis = new Map<string, number>();
+
+  // Concurrency locks and idempotency guard
+  private scanLocks = new Map<string, Promise<unknown>>();
+  private idempotencyCache = new Map<string, { expiresAt: number; result: ScanResponse }>();
+
+  private lastSheetsError: string | null = null;
+  private sheetsVerified = false;
+
+  private rebuildIndexes(): void {
+    this.studentsByNis.clear();
+    this.studentsById.clear();
+    this.sessionsById.clear();
+    this.attendanceKeySet.clear();
+    this.totalCountByNis.clear();
+
+    for (const r of this.attendance) {
+      const nis = normalizeNisInput(r.nis);
+      this.attendanceKeySet.add(buildAttendanceLookupKey(r.tanggal, nis));
+      this.totalCountByNis.set(nis, (this.totalCountByNis.get(nis) ?? 0) + 1);
+    }
+
+    for (const s of this.sessions) {
+      this.sessionsById.set(s.idSesi, s);
+    }
+
+    for (const st of this.students) {
+      const nis = normalizeNisInput(st.nis);
+      const enriched: Student = {
+        ...st,
+        nis,
+        totalKehadiran: this.totalCountByNis.get(nis) ?? 0,
+      };
+      this.studentsByNis.set(nis, enriched);
+      this.studentsById.set(enriched.id, enriched);
+    }
+
+    this.students = Array.from(this.studentsById.values());
+  }
+
+  private saveLocalFile(): void {
+    if (!fs.existsSync(LOCAL_DB_DIR)) {
+      fs.mkdirSync(LOCAL_DB_DIR, { recursive: true });
+    }
+    const snapshot: DatabaseSnapshot = {
+      students: this.students.map(({ totalKehadiran: _omit, ...rest }) => rest),
+      sessions: this.sessions,
+      attendance: this.attendance,
+      profile: this.profile,
+      notifications: this.notifications,
+      admins: this.admins,
+    };
+    fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(snapshot, null, 2), 'utf8');
+  }
+
+  private loadFromLocalFile(): void {
+    if (!fs.existsSync(LOCAL_DB_PATH)) {
+      const seed = createInitialSeedData();
+      this.students = seed.students;
+      this.sessions = seed.sessions;
+      this.attendance = seed.attendance;
+      this.profile = seed.profile;
+      this.notifications = seed.notifications;
+      this.admins = seed.admins;
+      this.rebuildIndexes();
+      this.saveLocalFile();
+      return;
+    }
+    const raw = fs.readFileSync(LOCAL_DB_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<DatabaseSnapshot>;
+    const seed = createInitialSeedData();
+    this.students = parsed.students ?? seed.students;
+    this.sessions = parsed.sessions ?? seed.sessions;
+    this.attendance = parsed.attendance ?? seed.attendance;
+    this.profile = parsed.profile ?? seed.profile;
+    this.notifications = parsed.notifications ?? [];
+    this.admins = parsed.admins ?? [];
+    this.rebuildIndexes();
+  }
+
+  private async loadFromGoogleSheets(): Promise<void> {
+    await sheetsClient.ensureSheetsExist();
+    const ranges = [
+      'PESERTA!A2:J',
+      'SESI!A2:G',
+      'KEHADIRAN!A2:I',
+      'PROFIL!A2:I',
+      'NOTIFIKASI!A2:F',
+      'ADMIN!A2:F',
+    ];
+    const [pesertaRows, sesiRows, kehadiranRows, profilRows, notifRows, adminRows] =
+      await sheetsClient.batchGet(ranges);
+
+    const seed = createInitialSeedData();
+
+    // If PESERTA and SESI are completely empty on first connect, seed initial sessions & profile cleanly
+    if (sesiRows.length === 0) {
+      await sheetsClient.clearAndWriteSheet(
+        'SESI',
+        SHEET_SCHEMAS.SESI,
+        seed.sessions.map((s) => [
+          s.idSesi,
+          s.namaSesi,
+          s.jamMulai,
+          s.jamSelesai,
+          s.status,
+          s.createdAt,
+          s.updatedAt,
+        ]),
+      );
+      this.sessions = seed.sessions;
+    } else {
+      this.sessions = sesiRows
+        .filter((r) => r[0])
+        .map((r) => ({
+          idSesi: String(r[0] ?? ''),
+          namaSesi: String(r[1] ?? ''),
+          jamMulai: String(r[2] ?? ''),
+          jamSelesai: String(r[3] ?? ''),
+          status: r[4] === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+          createdAt: String(r[5] ?? ''),
+          updatedAt: String(r[6] ?? ''),
+        }));
+    }
+
+    if (profilRows.length === 0) {
+      const p = seed.profile;
+      await sheetsClient.clearAndWriteSheet('PROFIL', SHEET_SCHEMAS.PROFIL, [
+        [
+          p.id,
+          p.namaLembaga,
+          p.logoUrl,
+          p.alamat,
+          p.nomorHp,
+          p.email,
+          p.namaPimpinan,
+          p.namaOperator,
+          p.zonaWaktu,
+        ],
+      ]);
+      this.profile = p;
+    } else {
+      const r = profilRows[0];
+      this.profile = {
+        id: String(r[0] ?? 'PROFIL-AQILA'),
+        namaLembaga: String(r[1] ?? seed.profile.namaLembaga),
+        logoUrl: String(r[2] ?? seed.profile.logoUrl),
+        alamat: String(r[3] ?? ''),
+        nomorHp: String(r[4] ?? ''),
+        email: String(r[5] ?? ''),
+        namaPimpinan: String(r[6] ?? ''),
+        namaOperator: String(r[7] ?? ''),
+        zonaWaktu: String(r[8] ?? 'Asia/Makassar'),
+      };
+    }
+
+    this.students = pesertaRows
+      .filter((r) => r[0] && r[1])
+      .map((r) => ({
+        id: String(r[0] ?? ''),
+        nis: normalizeNisInput(String(r[1] ?? '')),
+        namaLengkap: String(r[2] ?? ''),
+        sesiId: String(r[3] ?? ''),
+        kuotaKehadiran: Number(r[4] ?? 70) || 70,
+        nomorHp: String(r[5] ?? ''),
+        fotoUrl: String(r[6] ?? ''),
+        status: r[7] === 'Tidak Aktif' ? 'Tidak Aktif' : 'Aktif',
+        tanggalDaftar: String(r[8] ?? ''),
+        updatedAt: String(r[9] ?? ''),
+      }));
+
+    this.attendance = kehadiranRows
+      .filter((r) => r[0] && r[3])
+      .map((r) => ({
+        idAbsensi: String(r[0] ?? ''),
+        tanggal: String(r[1] ?? ''),
+        waktuScan: String(r[2] ?? ''),
+        nis: normalizeNisInput(String(r[3] ?? '')),
+        namaLengkap: String(r[4] ?? ''),
+        idSesi: String(r[5] ?? ''),
+        namaSesi: String(r[6] ?? ''),
+        statusKehadiran: 'Hadir',
+        createdAt: String(r[8] ?? ''),
+      }));
+
+    this.notifications = notifRows
+      .filter((r) => r[0])
+      .map((r) => ({
+        idNotifikasi: String(r[0] ?? ''),
+        tanggal: String(r[1] ?? ''),
+        idSesi: String(r[2] ?? ''),
+        namaSesi: String(r[3] ?? ''),
+        waktuNotifikasi: String(r[4] ?? ''),
+        statusKonfirmasi: r[5] === 'Sudah' ? 'Sudah' : 'Belum',
+      }));
+
+    this.admins = adminRows
+      .filter((r) => r[0] && r[1])
+      .map((r) => ({
+        idAdmin: String(r[0] ?? ''),
+        username: String(r[1] ?? ''),
+        passwordHash: String(r[2] ?? ''),
+        namaAdmin: String(r[3] ?? 'Administrator'),
+        role: String(r[4] ?? 'Admin'),
+        status: String(r[5] ?? 'Aktif'),
+      }));
+
+    this.sheetsVerified = true;
+    this.lastSheetsError = null;
+    this.rebuildIndexes();
+  }
+
+  async ensureLoaded(force = false): Promise<void> {
+    const now = Date.now();
+    if (!force && this.loadedAt > 0 && now - this.loadedAt < CACHE_TTL_MS) {
+      return;
+    }
+    if (this.initPromise) {
+      return this.initPromise;
+    }
+
+    this.initPromise = (async () => {
+      try {
+        if (sheetsClient.isConfigured()) {
+          await this.loadFromGoogleSheets();
+        } else {
+          this.loadFromLocalFile();
+        }
+        this.loadedAt = Date.now();
+      } catch (err) {
+        this.lastSheetsError = err instanceof Error ? err.message : 'Gagal terhubung ke Google Sheets';
+        this.sheetsVerified = false;
+        if (this.loadedAt === 0 && !sheetsClient.isConfigured()) {
+          this.loadFromLocalFile();
+          this.loadedAt = Date.now();
+        } else {
+          throw err;
+        }
+      } finally {
+        this.initPromise = null;
+      }
+    })();
+
+    return this.initPromise;
+  }
+
+  invalidateCache(): void {
+    this.loadedAt = 0;
+  }
+
+  private async withNisLock<T>(nis: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.scanLocks.get(nis) ?? Promise.resolve();
+    const current = previous.then(task, task);
+    this.scanLocks.set(nis, current);
+    try {
+      return await current;
+    } finally {
+      if (this.scanLocks.get(nis) === current) {
+        this.scanLocks.delete(nis);
+      }
+    }
+  }
+
+  // ==================== ULTRA-FAST SCAN ENGINE ====================
+  async scanAttendance(params: {
+    nis: string;
+    idempotencyKey?: string;
+    sessionIdOverride?: string;
+  }): Promise<{ statusHttp: number; body: ScanResponse }> {
+    const tStart = performance.now();
+    const normalizedNis = normalizeNisInput(params.nis);
+
+    if (!isValidNis(normalizedNis)) {
+      return {
+        statusHttp: 400,
+        body: {
+          ok: false,
+          code: 'FORMAT_TIDAK_VALID',
+          message: 'FORMAT NIS TIDAK VALID. GUNAKAN FORMAT XXXX.XX.XXX',
+          latencyMs: Math.round(performance.now() - tStart),
+        },
+      };
+    }
+
+    // Idempotency shortcut for duplicate network retries
+    const idemKey = params.idempotencyKey?.trim();
+    if (idemKey) {
+      const existing = this.idempotencyCache.get(idemKey);
+      if (existing && existing.expiresAt > Date.now()) {
+        return { statusHttp: 200, body: existing.result };
+      }
+    }
+
+    try {
+      await this.ensureLoaded();
+    } catch {
+      return {
+        statusHttp: 503,
+        body: {
+          ok: false,
+          code: 'SERVER_ERROR',
+          message: 'KONEKSI TERGANGGU. PRESENSI BELUM TERCATAT.',
+          latencyMs: Math.round(performance.now() - tStart),
+        },
+      };
+    }
+
+    return this.withNisLock(normalizedNis, async () => {
+      if (idemKey) {
+        const existing = this.idempotencyCache.get(idemKey);
+        if (existing && existing.expiresAt > Date.now()) {
+          return { statusHttp: 200, body: existing.result };
+        }
+      }
+
+      // O(1) lookup via NIS index map
+      const student = this.studentsByNis.get(normalizedNis);
+      if (!student) {
+        return {
+          statusHttp: 404,
+          body: {
+            ok: false,
+            code: 'TIDAK_DITEMUKAN',
+            message: 'DATA PESERTA TIDAK DITEMUKAN.',
+            subMessage: `NIS ${normalizedNis} belum terdaftar dalam sistem.`,
+            latencyMs: Math.round(performance.now() - tStart),
+          },
+        };
+      }
+
+      if (student.status !== 'Aktif') {
+        return {
+          statusHttp: 403,
+          body: {
+            ok: false,
+            code: 'PESERTA_NONAKTIF',
+            message: 'PESERTA BERSTATUS TIDAK AKTIF.',
+            subMessage: 'Hubungi administrator untuk mengaktifkan kembali kepesertaan.',
+            student: {
+              id: student.id,
+              nis: student.nis,
+              namaLengkap: student.namaLengkap,
+              sesiId: student.sesiId,
+              fotoUrl: student.fotoUrl,
+              kuotaKehadiran: student.kuotaKehadiran,
+              totalKehadiran: this.totalCountByNis.get(student.nis) ?? 0,
+            },
+            latencyMs: Math.round(performance.now() - tStart),
+          },
+        };
+      }
+
+      const now = getWitaNowParts();
+      let targetSession: Session | null = null;
+      const override = params.sessionIdOverride?.trim();
+
+      const studentSession = this.sessionsById.get(student.sesiId) ?? null;
+
+      if (override && override !== 'AUTO') {
+        targetSession = this.sessionsById.get(override) ?? null;
+      } else {
+        targetSession =
+          findActiveSessionAtTime(this.sessions, now.hhmm, 15) ??
+          (studentSession?.status === 'Aktif'
+            ? studentSession
+            : this.sessions.find((s) => s.status === 'Aktif') ?? null);
+      }
+
+      if (!targetSession) {
+        return {
+          statusHttp: 409,
+          body: {
+            ok: false,
+            code: 'SESI_TIDAK_SESUAI',
+            message: 'BELUM ADA SESI KURSUS AKTIF.',
+            subMessage: 'Tambahkan atau aktifkan minimal satu sesi kursus terlebih dahulu.',
+            student: {
+              id: student.id,
+              nis: student.nis,
+              namaLengkap: student.namaLengkap,
+              sesiId: student.sesiId,
+              fotoUrl: student.fotoUrl,
+              kuotaKehadiran: student.kuotaKehadiran,
+              totalKehadiran: this.totalCountByNis.get(student.nis) ?? 0,
+            },
+            latencyMs: Math.round(performance.now() - tStart),
+          },
+        };
+      }
+
+      // Limit attendance to strictly 1 scan per calendar day per student (across any session)
+      const lookupKey = buildAttendanceLookupKey(now.tanggal, student.nis);
+      if (this.attendanceKeySet.has(lookupKey)) {
+        const existingRec = this.attendance.find(
+          (r) => r.tanggal === now.tanggal && r.nis === student.nis,
+        );
+        return {
+          statusHttp: 200,
+          body: {
+            ok: false,
+            code: 'SUDAH_ABSEN',
+            message: 'ANDA SUDAH PRESENSI HARI INI.',
+            subMessage: existingRec
+              ? `Kehadiran dibatasi 1 kali per hari. Tercatat hadir pukul ${existingRec.waktuScan} WITA (${existingRec.namaSesi}).`
+              : 'Kehadiran Anda hari ini sudah tercatat (maksimal 1 kali per hari).',
+            student: {
+              id: student.id,
+              nis: student.nis,
+              namaLengkap: student.namaLengkap,
+              sesiId: student.sesiId,
+              fotoUrl: student.fotoUrl,
+              kuotaKehadiran: student.kuotaKehadiran,
+              totalKehadiran: this.totalCountByNis.get(student.nis) ?? 0,
+            },
+            session: {
+              idSesi: existingRec?.idSesi ?? targetSession.idSesi,
+              namaSesi: existingRec?.namaSesi ?? targetSession.namaSesi,
+              jamMulai: targetSession.jamMulai,
+              jamSelesai: targetSession.jamSelesai,
+            },
+            record: existingRec ? { ...existingRec, fotoUrl: student.fotoUrl } : undefined,
+            latencyMs: Math.round(performance.now() - tStart),
+          },
+        };
+      }
+
+      const newRecord: AttendanceRecord = {
+        idAbsensi: `ABS-${now.tanggal.replace(/-/g, '')}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+        tanggal: now.tanggal,
+        waktuScan: now.waktu,
+        nis: student.nis,
+        namaLengkap: student.namaLengkap,
+        idSesi: targetSession.idSesi,
+        namaSesi: targetSession.namaSesi,
+        statusKehadiran: 'Hadir',
+        createdAt: now.iso,
+      };
+
+      // Authoritative persistence BEFORE confirming success
+      try {
+        if (sheetsClient.isConfigured()) {
+          await sheetsClient.appendRow('KEHADIRAN', [
+            newRecord.idAbsensi,
+            newRecord.tanggal,
+            newRecord.waktuScan,
+            newRecord.nis,
+            newRecord.namaLengkap,
+            newRecord.idSesi,
+            newRecord.namaSesi,
+            newRecord.statusKehadiran,
+            newRecord.createdAt,
+          ]);
+        }
+      } catch (err) {
+        this.lastSheetsError = err instanceof Error ? err.message : 'Sheets write error';
+        return {
+          statusHttp: 503,
+          body: {
+            ok: false,
+            code: 'SERVER_ERROR',
+            message: 'KONEKSI TERGANGGU. PRESENSI BELUM TERCATAT.',
+            subMessage: 'Gagal menyimpan ke database Google Spreadsheet. Silakan coba pindai ulang.',
+            latencyMs: Math.round(performance.now() - tStart),
+          },
+        };
+      }
+
+      // Mutate in-memory state & indexes ONLY after authoritative persistence succeeded
+      this.attendance.push(newRecord);
+      this.attendanceKeySet.add(lookupKey);
+      const nextCount = (this.totalCountByNis.get(student.nis) ?? 0) + 1;
+      this.totalCountByNis.set(student.nis, nextCount);
+      const updatedStudent = { ...student, totalKehadiran: nextCount };
+      this.studentsByNis.set(student.nis, updatedStudent);
+      this.studentsById.set(student.id, updatedStudent);
+      this.students = Array.from(this.studentsById.values());
+
+      if (!sheetsClient.isConfigured()) {
+        this.saveLocalFile();
+      }
+
+      const result: ScanResponse = {
+        ok: true,
+        code: 'BERHASIL_ABSEN',
+        message: 'PRESENSI BERHASIL',
+        subMessage: 'SELAMAT DATANG — SELAMAT BERLATIH DI LKP AQILA SA-IJAAN',
+        student: {
+          id: updatedStudent.id,
+          nis: updatedStudent.nis,
+          namaLengkap: updatedStudent.namaLengkap,
+          sesiId: updatedStudent.sesiId,
+          fotoUrl: updatedStudent.fotoUrl,
+          kuotaKehadiran: updatedStudent.kuotaKehadiran,
+          totalKehadiran: nextCount,
+        },
+        session: {
+          idSesi: targetSession.idSesi,
+          namaSesi: targetSession.namaSesi,
+          jamMulai: targetSession.jamMulai,
+          jamSelesai: targetSession.jamSelesai,
+        },
+        record: { ...newRecord, fotoUrl: updatedStudent.fotoUrl },
+        latencyMs: Math.round(performance.now() - tStart),
+      };
+
+      if (idemKey) {
+        this.idempotencyCache.set(idemKey, {
+          expiresAt: Date.now() + IDEMPOTENCY_TTL_MS,
+          result,
+        });
+      }
+
+      return { statusHttp: 200, body: result };
+    });
+  }
+
+  // ==================== DASHBOARD ====================
+  async getDashboardData(): Promise<DashboardData> {
+    await this.ensureLoaded();
+    const now = getWitaNowParts();
+
+    const todayRecords = this.attendance
+      .filter((r) => r.tanggal === now.tanggal)
+      .sort((a, b) => b.waktuScan.localeCompare(a.waktuScan))
+      .map((r) => ({
+        ...r,
+        fotoUrl: this.studentsByNis.get(r.nis)?.fotoUrl ?? '',
+      }));
+
+    const activeSessions = this.sessions.filter((s) => s.status === 'Aktif');
+    const activeStudents = this.students.filter((s) => s.status === 'Aktif');
+    const currentSession = findActiveSessionAtTime(this.sessions, now.hhmm, 15);
+
+    const pendingNotifications = await this.syncEndedSessionNotifications(now);
+
+    const sessionStats = computeSessionStats(
+      this.sessions,
+      this.students,
+      todayRecords,
+      this.totalCountByNis,
+    );
+
+    return {
+      tanggal: now.tanggal,
+      stats: {
+        totalPesertaAktif: activeStudents.length,
+        hadirHariIni: todayRecords.length,
+        sesiKursusAktif: activeSessions.length,
+      },
+      activeSession: currentSession,
+      hadirHariIniList: todayRecords,
+      sessionStats,
+      pendingNotifications,
+    };
+  }
+
+  // ==================== STUDENTS ====================
+  async getStudents(query: {
+    page?: number;
+    limit?: number;
+    search?: string;
+    sesiId?: string;
+    status?: string;
+  }): Promise<PaginatedStudentsResponse> {
+    await this.ensureLoaded();
+    const page = Math.max(1, query.page ?? 1);
+    const limit = Math.min(100, Math.max(1, query.limit ?? 20));
+    const search = (query.search ?? '').trim().toLowerCase();
+    const sesiId = (query.sesiId ?? '').trim();
+    const status = (query.status ?? '').trim();
+
+    const filtered = this.students.filter((st) => {
+      if (sesiId && sesiId !== 'ALL' && st.sesiId !== sesiId) return false;
+      if (status && status !== 'ALL' && st.status !== status) return false;
+      if (search) {
+        const matchName = st.namaLengkap.toLowerCase().includes(search);
+        const matchNis = st.nis.toLowerCase().includes(search);
+        if (!matchName && !matchNis) return false;
+      }
+      return true;
+    });
+
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * limit;
+    const items = filtered.slice(start, start + limit);
+
+    return { items, total, page: safePage, limit, totalPages };
+  }
+
+  async getAllStudentsBasic(): Promise<Student[]> {
+    await this.ensureLoaded();
+    return this.students;
+  }
+
+  async getStudentAttendanceHistory(studentId: string): Promise<{
+    student: Student;
+    records: AttendanceRecord[];
+  } | null> {
+    await this.ensureLoaded();
+    const student = this.studentsById.get(studentId) ?? this.studentsByNis.get(studentId);
+    if (!student) return null;
+    const records = this.attendance
+      .filter((r) => r.nis === student.nis)
+      .sort((a, b) => `${b.tanggal} ${b.waktuScan}`.localeCompare(`${a.tanggal} ${a.waktuScan}`));
+    return { student, records };
+  }
+
+  async createStudent(input: {
+    nis: string;
+    namaLengkap: string;
+    sesiId: string;
+    kuotaKehadiran?: number;
+    nomorHp?: string;
+    fotoUrl?: string;
+    status?: 'Aktif' | 'Tidak Aktif';
+  }): Promise<Student> {
+    await this.ensureLoaded();
+    const nis = normalizeNisInput(input.nis);
+    if (!isValidNis(nis)) {
+      throw new Error('Format NIS harus XXXX.XX.XXX (contoh: 2026.01.001).');
+    }
+    if (this.studentsByNis.has(nis)) {
+      throw new Error(`NIS ${nis} sudah terdaftar.`);
+    }
+    const nama = input.namaLengkap.trim();
+    if (!nama) {
+      throw new Error('Nama lengkap wajib diisi.');
+    }
+    if (!this.sessionsById.has(input.sesiId)) {
+      throw new Error('Sesi kursus tidak valid.');
+    }
+
+    const now = getWitaNowParts();
+    const student: Student = {
+      id: `STD-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+      nis,
+      namaLengkap: nama,
+      sesiId: input.sesiId,
+      kuotaKehadiran: Number(input.kuotaKehadiran) > 0 ? Number(input.kuotaKehadiran) : 70,
+      nomorHp: (input.nomorHp ?? '').trim(),
+      fotoUrl: (input.fotoUrl ?? '').trim(),
+      status: input.status === 'Tidak Aktif' ? 'Tidak Aktif' : 'Aktif',
+      tanggalDaftar: now.tanggal,
+      updatedAt: now.iso,
+      totalKehadiran: this.totalCountByNis.get(nis) ?? 0,
+    };
+
+    if (sheetsClient.isConfigured()) {
+      await sheetsClient.appendRow('PESERTA', [
+        student.id,
+        student.nis,
+        student.namaLengkap,
+        student.sesiId,
+        student.kuotaKehadiran,
+        student.nomorHp,
+        student.fotoUrl,
+        student.status,
+        student.tanggalDaftar,
+        student.updatedAt,
+      ]);
+    }
+
+    this.students.push(student);
+    this.rebuildIndexes();
+    if (!sheetsClient.isConfigured()) {
+      this.saveLocalFile();
+    }
+    return this.studentsById.get(student.id)!;
+  }
+
+  async updateStudent(
+    id: string,
+    patch: {
+      nis?: string;
+      namaLengkap?: string;
+      sesiId?: string;
+      kuotaKehadiran?: number;
+      nomorHp?: string;
+      fotoUrl?: string;
+      status?: 'Aktif' | 'Tidak Aktif';
+    },
+  ): Promise<Student> {
+    await this.ensureLoaded();
+    const index = this.students.findIndex((s) => s.id === id);
+    if (index < 0) {
+      throw new Error('Data peserta tidak ditemukan.');
+    }
+    const current = this.students[index];
+    const nextNis = patch.nis !== undefined ? normalizeNisInput(patch.nis) : current.nis;
+    if (!isValidNis(nextNis)) {
+      throw new Error('Format NIS harus XXXX.XX.XXX.');
+    }
+    if (nextNis !== current.nis && this.studentsByNis.has(nextNis)) {
+      throw new Error(`NIS ${nextNis} sudah digunakan peserta lain.`);
+    }
+    const nextSesi = patch.sesiId ?? current.sesiId;
+    if (!this.sessionsById.has(nextSesi)) {
+      throw new Error('Sesi kursus tidak valid.');
+    }
+
+    const now = getWitaNowParts();
+    const updated: Student = {
+      ...current,
+      nis: nextNis,
+      namaLengkap: patch.namaLengkap !== undefined ? patch.namaLengkap.trim() : current.namaLengkap,
+      sesiId: nextSesi,
+      kuotaKehadiran:
+        patch.kuotaKehadiran !== undefined && Number(patch.kuotaKehadiran) > 0
+          ? Number(patch.kuotaKehadiran)
+          : current.kuotaKehadiran,
+      nomorHp: patch.nomorHp !== undefined ? patch.nomorHp.trim() : current.nomorHp,
+      fotoUrl: patch.fotoUrl !== undefined ? patch.fotoUrl.trim() : current.fotoUrl,
+      status: patch.status ?? current.status,
+      updatedAt: now.iso,
+    };
+
+    if (!updated.namaLengkap) {
+      throw new Error('Nama lengkap wajib diisi.');
+    }
+
+    this.students[index] = updated;
+
+    if (sheetsClient.isConfigured()) {
+      const rowNumber = index + 2;
+      await sheetsClient.updateRange(`PESERTA!A${rowNumber}:J${rowNumber}`, [
+        [
+          updated.id,
+          updated.nis,
+          updated.namaLengkap,
+          updated.sesiId,
+          updated.kuotaKehadiran,
+          updated.nomorHp,
+          updated.fotoUrl,
+          updated.status,
+          updated.tanggalDaftar,
+          updated.updatedAt,
+        ],
+      ]);
+    } else {
+      this.saveLocalFile();
+    }
+
+    this.rebuildIndexes();
+    return this.studentsById.get(updated.id)!;
+  }
+
+  // ==================== SESSIONS ====================
+  async getSessions(): Promise<Session[]> {
+    await this.ensureLoaded();
+    const counts = new Map<string, number>();
+    for (const st of this.students) {
+      if (st.status === 'Aktif') {
+        counts.set(st.sesiId, (counts.get(st.sesiId) ?? 0) + 1);
+      }
+    }
+    return this.sessions.map((s) => ({
+      ...s,
+      jumlahPeserta: counts.get(s.idSesi) ?? 0,
+    }));
+  }
+
+  async createSession(input: {
+    idSesi: string;
+    namaSesi: string;
+    jamMulai: string;
+    jamSelesai: string;
+    status?: 'Aktif' | 'Nonaktif';
+  }): Promise<Session> {
+    await this.ensureLoaded();
+    const idSesi = input.idSesi.trim().toUpperCase();
+    const namaSesi = input.namaSesi.trim();
+    if (!idSesi || !namaSesi || !input.jamMulai || !input.jamSelesai) {
+      throw new Error('Semua field sesi wajib diisi.');
+    }
+    if (this.sessionsById.has(idSesi)) {
+      throw new Error(`ID Sesi ${idSesi} sudah ada.`);
+    }
+
+    const now = getWitaNowParts();
+    const created: Session = {
+      idSesi,
+      namaSesi,
+      jamMulai: input.jamMulai.replace('.', ':'),
+      jamSelesai: input.jamSelesai.replace('.', ':'),
+      status: input.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+      createdAt: now.iso,
+      updatedAt: now.iso,
+    };
+
+    if (sheetsClient.isConfigured()) {
+      await sheetsClient.appendRow('SESI', [
+        created.idSesi,
+        created.namaSesi,
+        created.jamMulai,
+        created.jamSelesai,
+        created.status,
+        created.createdAt,
+        created.updatedAt,
+      ]);
+    }
+
+    this.sessions.push(created);
+    this.rebuildIndexes();
+    if (!sheetsClient.isConfigured()) {
+      this.saveLocalFile();
+    }
+    return created;
+  }
+
+  async updateSession(
+    idSesi: string,
+    patch: {
+      namaSesi?: string;
+      jamMulai?: string;
+      jamSelesai?: string;
+      status?: 'Aktif' | 'Nonaktif';
+    },
+  ): Promise<Session> {
+    await this.ensureLoaded();
+    const index = this.sessions.findIndex((s) => s.idSesi === idSesi);
+    if (index < 0) {
+      throw new Error('Sesi tidak ditemukan.');
+    }
+    const current = this.sessions[index];
+    const now = getWitaNowParts();
+    const updated: Session = {
+      ...current,
+      namaSesi: patch.namaSesi !== undefined ? patch.namaSesi.trim() : current.namaSesi,
+      jamMulai: patch.jamMulai !== undefined ? patch.jamMulai.replace('.', ':') : current.jamMulai,
+      jamSelesai:
+        patch.jamSelesai !== undefined ? patch.jamSelesai.replace('.', ':') : current.jamSelesai,
+      status: patch.status ?? current.status,
+      updatedAt: now.iso,
+    };
+    this.sessions[index] = updated;
+
+    if (sheetsClient.isConfigured()) {
+      const rowNumber = index + 2;
+      await sheetsClient.updateRange(`SESI!A${rowNumber}:G${rowNumber}`, [
+        [
+          updated.idSesi,
+          updated.namaSesi,
+          updated.jamMulai,
+          updated.jamSelesai,
+          updated.status,
+          updated.createdAt,
+          updated.updatedAt,
+        ],
+      ]);
+    } else {
+      this.saveLocalFile();
+    }
+
+    this.rebuildIndexes();
+    return updated;
+  }
+
+  async deleteSession(idSesi: string): Promise<void> {
+    await this.ensureLoaded();
+    const exists = this.sessions.some((s) => s.idSesi === idSesi);
+    if (!exists) {
+      throw new Error('Sesi tidak ditemukan.');
+    }
+    const hasStudents = this.students.some((st) => st.sesiId === idSesi && st.status === 'Aktif');
+    if (hasStudents) {
+      throw new Error('Sesi masih memiliki peserta aktif. Pindahkan peserta terlebih dahulu.');
+    }
+
+    this.sessions = this.sessions.filter((s) => s.idSesi !== idSesi);
+
+    if (sheetsClient.isConfigured()) {
+      await sheetsClient.clearAndWriteSheet(
+        'SESI',
+        SHEET_SCHEMAS.SESI,
+        this.sessions.map((s) => [
+          s.idSesi,
+          s.namaSesi,
+          s.jamMulai,
+          s.jamSelesai,
+          s.status,
+          s.createdAt,
+          s.updatedAt,
+        ]),
+      );
+    } else {
+      this.saveLocalFile();
+    }
+    this.rebuildIndexes();
+  }
+
+  private async syncEndedSessionNotifications(
+    now = getWitaNowParts(),
+  ): Promise<SessionNotification[]> {
+    const existingNotifSessionsToday = new Set(
+      this.notifications.filter((n) => n.tanggal === now.tanggal).map((n) => n.idSesi),
+    );
+    const newlyEnded = findEndedSessionsToNotify(
+      this.sessions,
+      now.hhmm,
+      existingNotifSessionsToday,
+      2,
+    );
+
+    for (const s of newlyEnded) {
+      const notif: SessionNotification = {
+        idNotifikasi: `NOTIF-${now.tanggal.replace(/-/g, '')}-${s.idSesi}`,
+        tanggal: now.tanggal,
+        idSesi: s.idSesi,
+        namaSesi: s.namaSesi,
+        waktuNotifikasi: now.waktu,
+        statusKonfirmasi: 'Belum',
+      };
+      this.notifications.push(notif);
+      if (sheetsClient.isConfigured()) {
+        await sheetsClient.appendRow('NOTIFIKASI', [
+          notif.idNotifikasi,
+          notif.tanggal,
+          notif.idSesi,
+          notif.namaSesi,
+          notif.waktuNotifikasi,
+          notif.statusKonfirmasi,
+        ]);
+      } else {
+        this.saveLocalFile();
+      }
+    }
+
+    return this.notifications.filter(
+      (n) => n.tanggal === now.tanggal && n.statusKonfirmasi === 'Belum',
+    );
+  }
+
+  // ==================== NOTIFICATIONS ====================
+  async getPendingNotifications(): Promise<SessionNotification[]> {
+    await this.ensureLoaded();
+    return this.syncEndedSessionNotifications(getWitaNowParts());
+  }
+
+  async confirmNotification(idNotifikasi: string): Promise<void> {
+    await this.ensureLoaded();
+    const index = this.notifications.findIndex((n) => n.idNotifikasi === idNotifikasi);
+    if (index < 0) return;
+
+    this.notifications[index] = {
+      ...this.notifications[index],
+      statusKonfirmasi: 'Sudah',
+    };
+
+    if (sheetsClient.isConfigured()) {
+      const rowNum = index + 2;
+      const n = this.notifications[index];
+      await sheetsClient.updateRange(`NOTIFIKASI!A${rowNum}:F${rowNum}`, [
+        [
+          n.idNotifikasi,
+          n.tanggal,
+          n.idSesi,
+          n.namaSesi,
+          n.waktuNotifikasi,
+          n.statusKonfirmasi,
+        ],
+      ]);
+    } else {
+      this.saveLocalFile();
+    }
+  }
+
+  // ==================== REPORTS ====================
+  async getAllRecordsForReports(): Promise<{
+    students: Student[];
+    sessions: Session[];
+    attendance: AttendanceRecord[];
+  }> {
+    await this.ensureLoaded();
+    return {
+      students: this.students,
+      sessions: this.sessions,
+      attendance: this.attendance,
+    };
+  }
+
+  // ==================== PROFILE ====================
+  async getProfile(): Promise<CourseProfile> {
+    try {
+      await this.ensureLoaded();
+    } catch {
+      // Keep error details accurate
+    }
+    const config = sheetsClient.getConfig();
+    const maskedId = config
+      ? `${config.spreadsheetId.slice(0, 6)}...${config.spreadsheetId.slice(-4)}`
+      : '';
+
+    let databaseStatusMessage = 'Mode Penyimpanan Lokal (Google Spreadsheet belum dikonfigurasi)';
+    let databaseConnected = true;
+    let databaseMode: 'sheets' | 'local' = 'local';
+
+    if (config) {
+      databaseMode = 'sheets';
+      if (this.sheetsVerified && !this.lastSheetsError) {
+        databaseConnected = true;
+        databaseStatusMessage = 'Terhubung ke Google Spreadsheet';
+      } else {
+        databaseConnected = false;
+        databaseStatusMessage = this.lastSheetsError ?? 'Gagal terhubung ke Google Spreadsheet';
+      }
+    }
+
+    return {
+      ...this.profile,
+      zonaWaktu: 'Asia/Makassar',
+      spreadsheetId: maskedId || 'Belum diatur',
+      databaseMode,
+      databaseConnected,
+      databaseStatusMessage,
+      cloudinaryConfigured: isCloudinaryConfigured(),
+    };
+  }
+
+  async updateProfile(patch: Partial<CourseProfile>): Promise<CourseProfile> {
+    await this.ensureLoaded();
+    this.profile = {
+      ...this.profile,
+      namaLembaga: patch.namaLembaga?.trim() || this.profile.namaLembaga,
+      logoUrl: patch.logoUrl?.trim() || this.profile.logoUrl,
+      alamat: patch.alamat !== undefined ? patch.alamat.trim() : this.profile.alamat,
+      nomorHp: patch.nomorHp !== undefined ? patch.nomorHp.trim() : this.profile.nomorHp,
+      email: patch.email !== undefined ? patch.email.trim() : this.profile.email,
+      namaPimpinan:
+        patch.namaPimpinan !== undefined ? patch.namaPimpinan.trim() : this.profile.namaPimpinan,
+      namaOperator:
+        patch.namaOperator !== undefined ? patch.namaOperator.trim() : this.profile.namaOperator,
+      zonaWaktu: 'Asia/Makassar',
+    };
+
+    if (sheetsClient.isConfigured()) {
+      await sheetsClient.updateRange('PROFIL!A2:I2', [
+        [
+          this.profile.id,
+          this.profile.namaLembaga,
+          this.profile.logoUrl,
+          this.profile.alamat,
+          this.profile.nomorHp,
+          this.profile.email,
+          this.profile.namaPimpinan,
+          this.profile.namaOperator,
+          this.profile.zonaWaktu,
+        ],
+      ]);
+    } else {
+      this.saveLocalFile();
+    }
+
+    return this.getProfile();
+  }
+}
+
+export const dataStore = new AttendanceDataStore();

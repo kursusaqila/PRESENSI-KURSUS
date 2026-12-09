@@ -1,0 +1,6 @@
+{
+  "name": "ABSENSI KURSUS AQILA",
+  "description": "Aplikasi web absensi digital peserta didik Kursus Aqila dengan pemindaian barcode ID Card berkecepatan tinggi dan integrasi Google Spreadsheet.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
