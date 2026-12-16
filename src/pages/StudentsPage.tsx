@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   CreditCard,
@@ -8,6 +9,8 @@ import {
   History,
   Plus,
   Search,
+  Trash2,
+  Upload,
   UserCheck,
   UserX,
 } from 'lucide-react';
@@ -18,6 +21,7 @@ import { IdCardModal } from '../components/IdCardModal.tsx';
 import { StudentAvatar } from '../components/StudentAvatar.tsx';
 import { StudentFormModal } from '../components/StudentFormModal.tsx';
 import { StudentHistoryModal } from '../components/StudentHistoryModal.tsx';
+import { StudentImportModal } from '../components/StudentImportModal.tsx';
 
 interface StudentsPageProps {
   logoUrl: string;
@@ -34,11 +38,15 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [idCardStudent, setIdCardStudent] = useState<Student | null>(null);
   const [historyStudent, setHistoryStudent] = useState<Student | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const limit = 20;
 
@@ -78,11 +86,31 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
 
   const handleToggleStatus = async (student: Student) => {
     try {
+      setSuccessMsg(null);
       const nextStatus = student.status === 'Aktif' ? 'Tidak Aktif' : 'Aktif';
       await api.updateStudent(student.id, { status: nextStatus });
       loadData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal mengubah status peserta.');
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await api.deleteStudent(deleteTarget.id);
+      if (idCardStudent?.id === deleteTarget.id) setIdCardStudent(null);
+      if (historyStudent?.id === deleteTarget.id) setHistoryStudent(null);
+      setSuccessMsg(`Peserta "${deleteTarget.namaLengkap}" (${deleteTarget.nis}) berhasil dihapus.`);
+      setDeleteTarget(null);
+      loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus peserta.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -182,6 +210,15 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
+            onClick={() => setImportOpen(true)}
+            className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-[#D8CAC2] text-[#62260a] hover:bg-[#FAF5F2] text-sm font-semibold whitespace-nowrap cursor-pointer"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Import Excel</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleExportExcel}
             className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-[#15803D] text-[#15803D] hover:bg-emerald-50 text-sm font-semibold whitespace-nowrap cursor-pointer"
           >
@@ -202,6 +239,22 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
           </button>
         </div>
       </div>
+
+      {successMsg && (
+        <div className="bg-[#F0FDF4] border border-[#BBF7D0] text-[#15803D] rounded-xl px-4 py-3 text-xs font-semibold flex items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{successMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSuccessMsg(null)}
+            className="text-xs underline cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="bg-red-50 border border-red-200 text-red-900 rounded-xl px-4 py-3 text-xs flex items-center justify-between gap-3 no-print">
@@ -338,6 +391,15 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
                             <UserCheck className="w-4 h-4" />
                           )}
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(st)}
+                          aria-label={`Hapus ${st.namaLengkap}`}
+                          title="Hapus Peserta"
+                          className="p-1.5 rounded-lg border border-[#FECACA] text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -383,6 +445,17 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
         onSaved={() => loadData()}
       />
 
+      <StudentImportModal
+        open={importOpen}
+        sessions={sessions}
+        onClose={() => setImportOpen(false)}
+        onImported={(summary) => {
+          setSuccessMsg(summary);
+          setPage(1);
+          loadData();
+        }}
+      />
+
       <IdCardModal
         student={idCardStudent}
         sessions={sessions}
@@ -394,6 +467,44 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
         student={historyStudent}
         onClose={() => setHistoryStudent(null)}
       />
+
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-student-title"
+          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4 no-print"
+        >
+          <div className="w-full max-w-md bg-white border border-[#E5DBD5] rounded-xl p-6 space-y-4">
+            <h2 id="delete-student-title" className="text-base font-bold text-[#B91C1C]">
+              Hapus Peserta Didik?
+            </h2>
+            <p className="text-sm text-[#1F1612] leading-relaxed">
+              Anda yakin ingin menghapus <strong>{deleteTarget.namaLengkap}</strong> (NIS{' '}
+              <span className="font-mono font-semibold text-[#62260a]">{deleteTarget.nis}</span>)?
+              Seluruh riwayat kehadiran peserta ini juga akan dihapus permanen.
+            </p>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-lg border border-[#D8CAC2] text-xs font-semibold text-[#1F1612] hover:bg-[#FAF5F2] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                {deleting ? 'Menghapus...' : 'Ya, Hapus Permanen'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

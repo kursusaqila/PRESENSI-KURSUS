@@ -173,6 +173,33 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  deleteStudent: (id: string) =>
+    apiFetch<{ ok: boolean; deletedId: string; removedAttendanceCount: number }>(
+      `/api/students/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+
+  importStudentsBatch: (payload: {
+    items: Array<{
+      nis: string;
+      namaLengkap: string;
+      sesiId: string;
+      kuotaKehadiran?: number;
+      nomorHp?: string;
+      status?: 'Aktif' | 'Tidak Aktif';
+    }>;
+    updateExisting?: boolean;
+  }) =>
+    apiFetch<{
+      importedCount: number;
+      updatedCount: number;
+      skippedCount: number;
+      totalProcessed: number;
+    }>('/api/students/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   uploadPhoto: (payload: { base64Data: string; mimeType: string }) =>
     apiFetch<{ url: string; storage: 'cloudinary' | 'postgres' | 'local' }>('/api/upload', {
       method: 'POST',

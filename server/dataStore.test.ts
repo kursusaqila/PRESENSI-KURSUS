@@ -164,3 +164,58 @@ test('serverless VERCEL=1 environment does not attempt to create .data inside cw
     dataStore.invalidateCache();
   }
 });
+
+test('batch student import and permanent student deletion with attendance cleanup', async () => {
+  const importRes = await dataStore.importStudentsBatch(
+    [
+      {
+        nis: '2028.01.001',
+        namaLengkap: 'Batch Satu',
+        sesiId: 'SESI-1',
+        kuotaKehadiran: 70,
+        nomorHp: '081200001111',
+      },
+      {
+        nis: '2028.01.002',
+        namaLengkap: 'Batch Dua',
+        sesiId: 'SESI-2',
+        kuotaKehadiran: 60,
+      },
+    ],
+    { updateExisting: false },
+  );
+  assert.equal(importRes.importedCount, 2);
+  assert.equal(importRes.skippedCount, 0);
+
+  // Re-import with updateExisting=true updates existing name & quota
+  const updateRes = await dataStore.importStudentsBatch(
+    [
+      {
+        nis: '2028.01.001',
+        namaLengkap: 'Batch Satu Diperbarui',
+        sesiId: 'SESI-2',
+        kuotaKehadiran: 80,
+      },
+    ],
+    { updateExisting: true },
+  );
+  assert.equal(updateRes.updatedCount, 1);
+
+  const found = await dataStore.getStudents({ page: 1, limit: 10, search: '2028.01.001' });
+  assert.equal(found.items[0]?.namaLengkap, 'Batch Satu Diperbarui');
+  assert.equal(found.items[0]?.kuotaKehadiran, 80);
+
+  // Record attendance then delete student -> both student and attendance removed cleanly
+  await dataStore.recordManualAttendance({
+    tanggal: '2025-11-12',
+    nis: '2028.01.001',
+    statusKehadiran: 'Izin',
+    keterangan: 'Acara keluarga',
+  });
+  const delRes = await dataStore.deleteStudent(found.items[0]!.id);
+  assert.equal(delRes.deletedStudent.nis, '2028.01.001');
+  assert.equal(delRes.removedAttendanceCount, 1);
+
+  const afterDel = await dataStore.getStudents({ page: 1, limit: 10, search: '2028.01.001' });
+  assert.equal(afterDel.total, 0);
+});

@@ -208,6 +208,30 @@ export function createApiApp(): Express {
     }
   });
 
+  app.post('/api/students/import', async (req: Request, res: Response) => {
+    try {
+      const { items, updateExisting } = req.body as {
+        items?: Array<{
+          nis: string;
+          namaLengkap: string;
+          sesiId: string;
+          kuotaKehadiran?: number;
+          nomorHp?: string;
+          status?: 'Aktif' | 'Tidak Aktif';
+        }>;
+        updateExisting?: boolean;
+      };
+      const summary = await dataStore.importStudentsBatch(items ?? [], {
+        updateExisting: Boolean(updateExisting),
+      });
+      res.status(200).json(summary);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengimpor data peserta.',
+      });
+    }
+  });
+
   app.post('/api/students', async (req: Request, res: Response) => {
     try {
       const created = await dataStore.createStudent(req.body);
@@ -237,6 +261,29 @@ export function createApiApp(): Express {
 
   app.put('/api/students', handleUpdateStudent);
   app.put('/api/students/:id', handleUpdateStudent);
+
+  const handleDeleteStudent = async (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.id ?? req.query.id ?? req.body?.id ?? '');
+      if (!id) {
+        res.status(400).json({ error: 'ID peserta wajib disertakan.' });
+        return;
+      }
+      const result = await dataStore.deleteStudent(id);
+      res.json({
+        ok: true,
+        deletedId: result.deletedStudent.id,
+        removedAttendanceCount: result.removedAttendanceCount,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menghapus peserta.',
+      });
+    }
+  };
+
+  app.delete('/api/students', handleDeleteStudent);
+  app.delete('/api/students/:id', handleDeleteStudent);
 
   // ==================== SESSIONS ====================
   app.get('/api/sessions', async (_req: Request, res: Response) => {

@@ -301,6 +301,67 @@ class PostgresDatabaseClient {
     );
   }
 
+  async upsertStudentsBatch(students: Student[]): Promise<void> {
+    if (students.length === 0) return;
+    await this.ensureSchema();
+    const client = await this.getPool().connect();
+    try {
+      await client.query('BEGIN');
+      for (const s of students) {
+        await client.query(
+          `INSERT INTO aqila_students (id, nis, nama_lengkap, sesi_id, kuota_kehadiran, nomor_hp, foto_url, status, tanggal_daftar, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           ON CONFLICT (id) DO UPDATE SET
+             nis = EXCLUDED.nis,
+             nama_lengkap = EXCLUDED.nama_lengkap,
+             sesi_id = EXCLUDED.sesi_id,
+             kuota_kehadiran = EXCLUDED.kuota_kehadiran,
+             nomor_hp = EXCLUDED.nomor_hp,
+             foto_url = EXCLUDED.foto_url,
+             status = EXCLUDED.status,
+             updated_at = EXCLUDED.updated_at`,
+          [
+            s.id,
+            s.nis,
+            s.namaLengkap,
+            s.sesiId,
+            s.kuotaKehadiran,
+            s.nomorHp,
+            s.fotoUrl,
+            s.status,
+            s.tanggalDaftar,
+            s.updatedAt,
+          ],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async deleteStudent(id: string, nis: string, photoId?: string | null): Promise<void> {
+    await this.ensureSchema();
+    const client = await this.getPool().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM aqila_attendance WHERE nis = $1', [nis]);
+      await client.query('DELETE FROM aqila_students WHERE id = $1', [id]);
+      if (photoId) {
+        await client.query('DELETE FROM aqila_photos WHERE id = $1', [photoId]);
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async upsertSession(s: Session): Promise<void> {
     await this.ensureSchema();
     await this.getPool().query(

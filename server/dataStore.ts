@@ -936,6 +936,206 @@ class AttendanceDataStore {
     return this.studentsById.get(updated.id)!;
   }
 
+  async deleteStudent(id: string): Promise<{
+    deletedStudent: Student;
+    removedAttendanceCount: number;
+  }> {
+    await this.ensureLoaded();
+    const target = this.students.find((s) => s.id === id);
+    if (!target) {
+      throw new Error('Data peserta tidak ditemukan.');
+    }
+
+    const remainingStudents = this.students.filter((s) => s.id !== id);
+    const remainingAttendance = this.attendance.filter((r) => r.nis !== target.nis);
+    const removedAttendanceCount = this.attendance.length - remainingAttendance.length;
+
+    const photoId = target.fotoUrl.startsWith('/uploads/')
+      ? path.basename(target.fotoUrl)
+      : null;
+
+    if (this.isPostgresActive()) {
+      await postgresClient.deleteStudent(target.id, target.nis, photoId);
+    } else if (this.isSheetsActive()) {
+      await sheetsClient.clearAndWriteSheet(
+        'PESERTA',
+        SHEET_SCHEMAS.PESERTA,
+        remainingStudents.map((s) => [
+          s.id,
+          s.nis,
+          s.namaLengkap,
+          s.sesiId,
+          s.kuotaKehadiran,
+          s.nomorHp,
+          s.fotoUrl,
+          s.status,
+          s.tanggalDaftar,
+          s.updatedAt,
+        ]),
+      );
+      if (removedAttendanceCount > 0) {
+        await sheetsClient.clearAndWriteSheet(
+          'KEHADIRAN',
+          SHEET_SCHEMAS.KEHADIRAN,
+          remainingAttendance.map((r) => [
+            r.idAbsensi,
+            r.tanggal,
+            r.waktuScan,
+            r.nis,
+            r.namaLengkap,
+            r.idSesi,
+            r.namaSesi,
+            r.statusKehadiran,
+            r.createdAt,
+            r.keterangan ?? '',
+          ]),
+        );
+      }
+    }
+
+    this.students = remainingStudents;
+    this.attendance = remainingAttendance;
+    this.rebuildIndexes();
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
+      this.saveLocalFile();
+    }
+
+    return {
+      deletedStudent: target,
+      removedAttendanceCount,
+    };
+  }
+
+  async importStudentsBatch(
+    items: Array<{
+      nis: string;
+      namaLengkap: string;
+      sesiId: string;
+      kuotaKehadiran?: number;
+      nomorHp?: string;
+      status?: 'Aktif' | 'Tidak Aktif';
+    }>,
+    options: { updateExisting?: boolean } = {},
+  ): Promise<{
+    importedCount: number;
+    updatedCount: number;
+    skippedCount: number;
+    totalProcessed: number;
+  }> {
+    await this.ensureLoaded();
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('Tidak ada baris data peserta untuk diimpor.');
+    }
+    if (items.length > 500) {
+      throw new Error('Maksimal 500 peserta dalam satu kali upload batch.');
+    }
+
+    const now = getWitaNowParts();
+    const updateExisting = Boolean(options.updateExisting);
+    const toPersist: Student[] = [];
+    const stagedStudents = [...this.students];
+    const stagedByNis = new Map(this.studentsByNis);
+
+    let importedCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+
+    for (const raw of items) {
+      const nis = normalizeNisInput(String(raw.nis ?? ''));
+      const nama = String(raw.namaLengkap ?? '').trim();
+      const sesiId = String(raw.sesiId ?? '').trim();
+
+      if (!isValidNis(nis) || !nama || !this.sessionsById.has(sesiId)) {
+        skippedCount++;
+        continue;
+      }
+
+      const kuota =
+        Number(raw.kuotaKehadiran) > 0 ? Math.round(Number(raw.kuotaKehadiran)) : 70;
+      const nomorHp = String(raw.nomorHp ?? '').trim();
+      const status: 'Aktif' | 'Tidak Aktif' =
+        raw.status === 'Tidak Aktif' ? 'Tidak Aktif' : 'Aktif';
+
+      const existing = stagedByNis.get(nis);
+      if (existing) {
+        if (!updateExisting) {
+          skippedCount++;
+          continue;
+        }
+        const updated: Student = {
+          ...existing,
+          namaLengkap: nama,
+          sesiId,
+          kuotaKehadiran: kuota,
+          nomorHp: nomorHp || existing.nomorHp,
+          status,
+          updatedAt: now.iso,
+        };
+        const idx = stagedStudents.findIndex((s) => s.id === existing.id);
+        if (idx >= 0) {
+          stagedStudents[idx] = updated;
+        }
+        stagedByNis.set(nis, updated);
+        toPersist.push(updated);
+        updatedCount++;
+      } else {
+        const created: Student = {
+          id: `STD-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+          nis,
+          namaLengkap: nama,
+          sesiId,
+          kuotaKehadiran: kuota,
+          nomorHp,
+          fotoUrl: '',
+          status,
+          tanggalDaftar: now.tanggal,
+          updatedAt: now.iso,
+          totalKehadiran: this.totalCountByNis.get(nis) ?? 0,
+        };
+        stagedStudents.push(created);
+        stagedByNis.set(nis, created);
+        toPersist.push(created);
+        importedCount++;
+      }
+    }
+
+    if (toPersist.length > 0) {
+      if (this.isPostgresActive()) {
+        await postgresClient.upsertStudentsBatch(toPersist);
+      } else if (this.isSheetsActive()) {
+        await sheetsClient.clearAndWriteSheet(
+          'PESERTA',
+          SHEET_SCHEMAS.PESERTA,
+          stagedStudents.map((s) => [
+            s.id,
+            s.nis,
+            s.namaLengkap,
+            s.sesiId,
+            s.kuotaKehadiran,
+            s.nomorHp,
+            s.fotoUrl,
+            s.status,
+            s.tanggalDaftar,
+            s.updatedAt,
+          ]),
+        );
+      }
+    }
+
+    this.students = stagedStudents;
+    this.rebuildIndexes();
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
+      this.saveLocalFile();
+    }
+
+    return {
+      importedCount,
+      updatedCount,
+      skippedCount,
+      totalProcessed: items.length,
+    };
+  }
+
   // ==================== SESSIONS ====================
   async getSessions(): Promise<Session[]> {
     await this.ensureLoaded();
