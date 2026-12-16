@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { postgresClient } from './postgresClient.ts';
 
 const ALLOWED_MIME: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -53,8 +54,9 @@ export function resolveSafeUploadPath(filename: string): string | null {
 export async function uploadStudentPhoto(params: {
   base64Data: string;
   mimeType: string;
-}): Promise<{ url: string; storage: 'cloudinary' | 'local' }> {
-  const ext = ALLOWED_MIME[params.mimeType.toLowerCase()];
+}): Promise<{ url: string; storage: 'cloudinary' | 'postgres' | 'local' }> {
+  const mime = params.mimeType.toLowerCase();
+  const ext = ALLOWED_MIME[mime];
   if (!ext) {
     throw new Error('Format foto harus JPG, PNG, atau WebP.');
   }
@@ -97,8 +99,18 @@ export async function uploadStudentPhoto(params: {
     return { url: json.secure_url, storage: 'cloudinary' };
   }
 
-  const dir = getLocalUploadDir();
   const filename = `${crypto.randomUUID()}.${ext}`;
+
+  if (postgresClient.isConfigured()) {
+    try {
+      await postgresClient.savePhoto(filename, mime, stripped);
+      return { url: `/uploads/${filename}`, storage: 'postgres' };
+    } catch {
+      // Fall back to local temp storage if Postgres write temporarily fails
+    }
+  }
+
+  const dir = getLocalUploadDir();
   const target = path.resolve(dir, filename);
   if (!target.startsWith(dir + path.sep)) {
     throw new Error('Path upload tidak valid.');

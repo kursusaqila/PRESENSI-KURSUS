@@ -1,5 +1,6 @@
 import express, { type Express, type Request, type Response } from 'express';
 import fs from 'node:fs';
+import path from 'node:path';
 import {
   buildDailyReport,
   buildMonthlyReport,
@@ -8,20 +9,44 @@ import {
 } from '../src/utils/attendanceLogic.ts';
 import { resolveSafeUploadPath, uploadStudentPhoto } from './cloudinary.ts';
 import { dataStore } from './dataStore.ts';
+import { postgresClient } from './postgresClient.ts';
 import { getWitaDateOffset, getWitaNowParts } from './wita.ts';
 
 export function createApiApp(): Express {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
-  // Serve locally uploaded student photos safely when Cloudinary is not configured
-  app.get('/uploads/:filename', (req: Request, res: Response) => {
-    const resolved = resolveSafeUploadPath(String(req.params.filename ?? ''));
-    if (!resolved || !fs.existsSync(resolved)) {
-      res.status(404).end();
+  // Serve uploaded student photos safely from disk or PostgreSQL cloud storage
+  app.get('/uploads/:filename', async (req: Request, res: Response) => {
+    const rawName = String(req.params.filename ?? '');
+    const safeName = path.basename(rawName);
+    const resolved = resolveSafeUploadPath(safeName);
+    if (resolved && fs.existsSync(resolved)) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.sendFile(resolved);
       return;
     }
-    res.sendFile(resolved);
+
+    if (postgresClient.isConfigured() && safeName) {
+      try {
+        const photo = await postgresClient.getPhoto(safeName);
+        if (photo) {
+          const allowedTypes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+          const contentType = allowedTypes.has(photo.mimeType.toLowerCase())
+            ? photo.mimeType
+            : 'image/jpeg';
+          res.setHeader('Content-Type', contentType);
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          res.send(Buffer.from(photo.dataBase64, 'base64'));
+          return;
+        }
+      } catch {
+        // Fall through to 404
+      }
+    }
+
+    res.status(404).end();
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {

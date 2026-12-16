@@ -174,7 +174,7 @@ export const api = {
     }),
 
   uploadPhoto: (payload: { base64Data: string; mimeType: string }) =>
-    apiFetch<{ url: string; storage: 'cloudinary' | 'local' }>('/api/upload', {
+    apiFetch<{ url: string; storage: 'cloudinary' | 'postgres' | 'local' }>('/api/upload', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

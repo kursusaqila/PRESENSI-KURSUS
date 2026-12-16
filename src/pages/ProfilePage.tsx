@@ -88,7 +88,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onProfileUpdated }) =>
                 <span className="mx-2">·</span>
                 Foto:{' '}
                 <span className="font-semibold text-[#1F1612]">
-                  {profile.cloudinaryConfigured ? 'Cloudinary Aktif' : 'Penyimpanan Lokal'}
+                  {profile.cloudinaryConfigured
+                    ? 'Cloudinary Aktif'
+                    : profile.databaseMode === 'postgres' && profile.databaseConnected
+                      ? 'PostgreSQL Cloud (Tersinkron Antar Komputer)'
+                      : 'Penyimpanan Lokal Server (Sementara)'}
                 </span>
               </p>
             </div>

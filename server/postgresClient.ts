@@ -140,6 +140,13 @@ class PostgresDatabaseClient {
           role TEXT NOT NULL,
           status TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS aqila_photos (
+          id TEXT PRIMARY KEY,
+          mime_type TEXT NOT NULL,
+          data_base64 TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
       `);
       this.schemaReady = true;
     })();
@@ -398,6 +405,32 @@ class PostgresDatabaseClient {
          status_konfirmasi = EXCLUDED.status_konfirmasi`,
       [n.idNotifikasi, n.tanggal, n.idSesi, n.namaSesi, n.waktuNotifikasi, n.statusKonfirmasi],
     );
+  }
+
+  async savePhoto(id: string, mimeType: string, dataBase64: string): Promise<void> {
+    await this.ensureSchema();
+    await this.getPool().query(
+      `INSERT INTO aqila_photos (id, mime_type, data_base64, created_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (id) DO UPDATE SET
+         mime_type = EXCLUDED.mime_type,
+         data_base64 = EXCLUDED.data_base64`,
+      [id, mimeType, dataBase64, new Date().toISOString()],
+    );
+  }
+
+  async getPhoto(id: string): Promise<{ mimeType: string; dataBase64: string } | null> {
+    await this.ensureSchema();
+    const res = await this.getPool().query(
+      'SELECT mime_type, data_base64 FROM aqila_photos WHERE id = $1 LIMIT 1',
+      [id],
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      mimeType: String(row.mime_type),
+      dataBase64: String(row.data_base64),
+    };
   }
 }
 
