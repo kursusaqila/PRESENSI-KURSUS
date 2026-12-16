@@ -24,6 +24,7 @@ import {
   normalizeNisInput,
 } from '../src/utils/attendanceLogic.ts';
 import { isCloudinaryConfigured } from './cloudinary.ts';
+import { postgresClient } from './postgresClient.ts';
 import { createInitialSeedData, type DatabaseSnapshot, type StoredAdmin } from './seedData.ts';
 import { SHEET_SCHEMAS, sheetsClient } from './sheetsClient.ts';
 import { getWitaNowParts } from './wita.ts';
@@ -44,7 +45,7 @@ function getLocalDbPath(): string {
   return path.join(getLocalDbDir(), 'aqila-db.json');
 }
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 60 * 1000;
 const IDEMPOTENCY_TTL_MS = 60 * 1000;
 
 class AttendanceDataStore {
@@ -72,6 +73,16 @@ class AttendanceDataStore {
 
   private lastSheetsError: string | null = null;
   private sheetsVerified = false;
+  private lastPostgresError: string | null = null;
+  private postgresVerified = false;
+
+  private isPostgresActive(): boolean {
+    return postgresClient.isConfigured() && this.postgresVerified;
+  }
+
+  private isSheetsActive(): boolean {
+    return !postgresClient.isConfigured() && sheetsClient.isConfigured() && this.sheetsVerified;
+  }
 
   private rebuildIndexes(): void {
     this.studentsByNis.clear();
@@ -305,6 +316,51 @@ class AttendanceDataStore {
     this.rebuildIndexes();
   }
 
+  private async loadFromPostgres(): Promise<void> {
+    const data = await postgresClient.loadAll();
+    const seed = createInitialSeedData();
+
+    let sessions = data.sessions;
+    let students = data.students;
+    let attendance = data.attendance;
+    let profile = data.profile;
+
+    if (sessions.length === 0) {
+      await Promise.all(seed.sessions.map((s) => postgresClient.upsertSession(s)));
+      sessions = seed.sessions;
+
+      if (!profile) {
+        await postgresClient.upsertProfile(seed.profile);
+        profile = seed.profile;
+      }
+
+      if (students.length === 0) {
+        await Promise.all(seed.students.map((st) => postgresClient.upsertStudent(st)));
+        students = seed.students;
+
+        if (attendance.length === 0) {
+          await Promise.all(seed.attendance.map((rec) => postgresClient.upsertAttendance(rec)));
+          attendance = seed.attendance;
+        }
+      }
+    } else if (!profile) {
+      await postgresClient.upsertProfile(seed.profile);
+      profile = seed.profile;
+    }
+
+    this.students = students;
+    this.sessions = sessions;
+    this.attendance = attendance;
+    this.holidays = data.holidays;
+    this.profile = profile ?? seed.profile;
+    this.notifications = data.notifications;
+    this.admins = data.admins;
+
+    this.postgresVerified = true;
+    this.lastPostgresError = null;
+    this.rebuildIndexes();
+  }
+
   async ensureLoaded(force = false): Promise<void> {
     const now = Date.now();
     if (!force && this.loadedAt > 0 && now - this.loadedAt < CACHE_TTL_MS) {
@@ -316,21 +372,28 @@ class AttendanceDataStore {
 
     this.initPromise = (async () => {
       try {
-        if (sheetsClient.isConfigured()) {
+        if (postgresClient.isConfigured()) {
+          await this.loadFromPostgres();
+        } else if (sheetsClient.isConfigured()) {
           await this.loadFromGoogleSheets();
         } else {
           this.loadFromLocalFile();
         }
         this.loadedAt = Date.now();
       } catch (err) {
-        this.lastSheetsError = err instanceof Error ? err.message : 'Gagal terhubung ke Google Sheets';
-        this.sheetsVerified = false;
-        if (this.loadedAt === 0 && !sheetsClient.isConfigured()) {
-          this.loadFromLocalFile();
-          this.loadedAt = Date.now();
-        } else {
-          throw err;
+        if (postgresClient.isConfigured()) {
+          this.lastPostgresError =
+            err instanceof Error ? err.message : 'Gagal terhubung ke PostgreSQL';
+          this.postgresVerified = false;
+        } else if (sheetsClient.isConfigured()) {
+          this.lastSheetsError =
+            err instanceof Error ? err.message : 'Gagal terhubung ke Google Sheets';
+          this.sheetsVerified = false;
         }
+        if (this.loadedAt === 0) {
+          this.loadFromLocalFile();
+        }
+        this.loadedAt = Date.now();
       } finally {
         this.initPromise = null;
       }
@@ -541,7 +604,9 @@ class AttendanceDataStore {
 
       // Authoritative persistence BEFORE confirming success
       try {
-        if (sheetsClient.isConfigured()) {
+        if (this.isPostgresActive()) {
+          await postgresClient.upsertAttendance(newRecord);
+        } else if (this.isSheetsActive()) {
           const rowValues = [
             newRecord.idAbsensi,
             newRecord.tanggal,
@@ -562,14 +627,19 @@ class AttendanceDataStore {
           }
         }
       } catch (err) {
-        this.lastSheetsError = err instanceof Error ? err.message : 'Sheets write error';
+        const msg = err instanceof Error ? err.message : 'Database write error';
+        if (this.isPostgresActive()) {
+          this.lastPostgresError = msg;
+        } else {
+          this.lastSheetsError = msg;
+        }
         return {
           statusHttp: 503,
           body: {
             ok: false,
             code: 'SERVER_ERROR',
             message: 'KONEKSI TERGANGGU. PRESENSI BELUM TERCATAT.',
-            subMessage: 'Gagal menyimpan ke database Google Spreadsheet. Silakan coba pindai ulang.',
+            subMessage: 'Gagal menyimpan ke database. Silakan coba pindai ulang.',
             latencyMs: Math.round(performance.now() - tStart),
           },
         };
@@ -589,7 +659,7 @@ class AttendanceDataStore {
       this.studentsById.set(student.id, updatedStudent);
       this.students = Array.from(this.studentsById.values());
 
-      if (!sheetsClient.isConfigured()) {
+      if (!this.isPostgresActive() && !this.isSheetsActive()) {
         this.saveLocalFile();
       }
 
@@ -763,7 +833,9 @@ class AttendanceDataStore {
       totalKehadiran: this.totalCountByNis.get(nis) ?? 0,
     };
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertStudent(student);
+    } else if (this.isSheetsActive()) {
       await sheetsClient.appendRow('PESERTA', [
         student.id,
         student.nis,
@@ -780,7 +852,7 @@ class AttendanceDataStore {
 
     this.students.push(student);
     this.rebuildIndexes();
-    if (!sheetsClient.isConfigured()) {
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
       this.saveLocalFile();
     }
     return this.studentsById.get(student.id)!;
@@ -838,7 +910,9 @@ class AttendanceDataStore {
 
     this.students[index] = updated;
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertStudent(updated);
+    } else if (this.isSheetsActive()) {
       const rowNumber = index + 2;
       await sheetsClient.updateRange(`PESERTA!A${rowNumber}:J${rowNumber}`, [
         [
@@ -905,7 +979,9 @@ class AttendanceDataStore {
       updatedAt: now.iso,
     };
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertSession(created);
+    } else if (this.isSheetsActive()) {
       await sheetsClient.appendRow('SESI', [
         created.idSesi,
         created.namaSesi,
@@ -919,7 +995,7 @@ class AttendanceDataStore {
 
     this.sessions.push(created);
     this.rebuildIndexes();
-    if (!sheetsClient.isConfigured()) {
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
       this.saveLocalFile();
     }
     return created;
@@ -952,7 +1028,9 @@ class AttendanceDataStore {
     };
     this.sessions[index] = updated;
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertSession(updated);
+    } else if (this.isSheetsActive()) {
       const rowNumber = index + 2;
       await sheetsClient.updateRange(`SESI!A${rowNumber}:G${rowNumber}`, [
         [
@@ -986,7 +1064,9 @@ class AttendanceDataStore {
 
     this.sessions = this.sessions.filter((s) => s.idSesi !== idSesi);
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.deleteSession(idSesi);
+    } else if (this.isSheetsActive()) {
       await sheetsClient.clearAndWriteSheet(
         'SESI',
         SHEET_SCHEMAS.SESI,
@@ -1029,7 +1109,9 @@ class AttendanceDataStore {
         statusKonfirmasi: 'Belum',
       };
       this.notifications.push(notif);
-      if (sheetsClient.isConfigured()) {
+      if (this.isPostgresActive()) {
+        await postgresClient.upsertNotification(notif);
+      } else if (this.isSheetsActive()) {
         await sheetsClient.appendRow('NOTIFIKASI', [
           notif.idNotifikasi,
           notif.tanggal,
@@ -1064,7 +1146,9 @@ class AttendanceDataStore {
       statusKonfirmasi: 'Sudah',
     };
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertNotification(this.notifications[index]);
+    } else if (this.isSheetsActive()) {
       const rowNum = index + 2;
       const n = this.notifications[index];
       await sheetsClient.updateRange(`NOTIFIKASI!A${rowNum}:F${rowNum}`, [
@@ -1166,7 +1250,9 @@ class AttendanceDataStore {
       createdAt: prev?.createdAt ?? now.iso,
     };
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertAttendance(record);
+    } else if (this.isSheetsActive()) {
       const rowValues = [
         record.idAbsensi,
         record.tanggal,
@@ -1193,7 +1279,7 @@ class AttendanceDataStore {
       this.attendance.push(record);
     }
     this.rebuildIndexes();
-    if (!sheetsClient.isConfigured()) {
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
       this.saveLocalFile();
     }
     return { ...record, fotoUrl: student.fotoUrl };
@@ -1206,7 +1292,9 @@ class AttendanceDataStore {
 
     this.attendance = this.attendance.filter((r) => r.idAbsensi !== idAbsensi);
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.deleteAttendance(idAbsensi);
+    } else if (this.isSheetsActive()) {
       await sheetsClient.clearAndWriteSheet(
         'KEHADIRAN',
         SHEET_SCHEMAS.KEHADIRAN,
@@ -1260,7 +1348,9 @@ class AttendanceDataStore {
       createdAt: existingIdx >= 0 ? this.holidays[existingIdx].createdAt : now.iso,
     };
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertHoliday(holiday);
+    } else if (this.isSheetsActive()) {
       const rowValues = [
         holiday.idLibur,
         holiday.tanggal,
@@ -1280,7 +1370,7 @@ class AttendanceDataStore {
     } else {
       this.holidays.push(holiday);
     }
-    if (!sheetsClient.isConfigured()) {
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
       this.saveLocalFile();
     }
     return holiday;
@@ -1290,7 +1380,9 @@ class AttendanceDataStore {
     await this.ensureLoaded();
     this.holidays = this.holidays.filter((h) => h.idLibur !== idLibur);
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.deleteHoliday(idLibur);
+    } else if (this.isSheetsActive()) {
       await sheetsClient.clearAndWriteSheet(
         'LIBUR',
         SHEET_SCHEMAS.LIBUR,
@@ -1329,25 +1421,38 @@ class AttendanceDataStore {
       ? `${config.spreadsheetId.slice(0, 6)}...${config.spreadsheetId.slice(-4)}`
       : '';
 
-    let databaseStatusMessage = 'Mode Penyimpanan Lokal (Google Spreadsheet belum dikonfigurasi)';
+    let databaseStatusMessage = 'Mode Penyimpanan Lokal (Database belum dikonfigurasi)';
     let databaseConnected = true;
-    let databaseMode: 'sheets' | 'local' = 'local';
+    let databaseMode: 'postgres' | 'sheets' | 'local' = 'local';
 
-    if (config) {
+    if (postgresClient.isConfigured()) {
+      databaseMode = 'postgres';
+      if (this.postgresVerified && !this.lastPostgresError) {
+        databaseConnected = true;
+        databaseStatusMessage = 'Terhubung ke Database PostgreSQL (Neon)';
+      } else {
+        databaseConnected = false;
+        databaseStatusMessage = this.lastPostgresError ?? 'Gagal terhubung ke PostgreSQL';
+      }
+    } else if (config) {
       databaseMode = 'sheets';
       if (this.sheetsVerified && !this.lastSheetsError) {
         databaseConnected = true;
         databaseStatusMessage = 'Terhubung ke Google Spreadsheet';
       } else {
         databaseConnected = false;
-        databaseStatusMessage = this.lastSheetsError ?? 'Gagal terhubung ke Google Spreadsheet';
+        databaseStatusMessage =
+          this.lastSheetsError && this.lastSheetsError.includes('DECODER')
+            ? 'Format GOOGLE_PRIVATE_KEY belum valid (menggunakan penyimpanan lokal sementara)'
+            : (this.lastSheetsError ?? 'Gagal terhubung ke Google Spreadsheet');
       }
     }
 
     return {
       ...this.profile,
       zonaWaktu: 'Asia/Makassar',
-      spreadsheetId: maskedId || 'Belum diatur',
+      spreadsheetId:
+        databaseMode === 'postgres' ? 'PostgreSQL (Otomatis)' : maskedId || 'Belum diatur',
       databaseMode,
       databaseConnected,
       databaseStatusMessage,
@@ -1371,7 +1476,9 @@ class AttendanceDataStore {
       zonaWaktu: 'Asia/Makassar',
     };
 
-    if (sheetsClient.isConfigured()) {
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertProfile(this.profile);
+    } else if (this.isSheetsActive()) {
       await sheetsClient.updateRange('PROFIL!A2:I2', [
         [
           this.profile.id,

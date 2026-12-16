@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { CalendarDays, CalendarOff, Download, Printer } from 'lucide-react';
+import { CalendarDays, CalendarOff, Download, FileSpreadsheet, Printer } from 'lucide-react';
+import writeXlsxFile, { type Row } from 'write-excel-file/browser';
 import { StudentAvatar } from '../components/StudentAvatar.tsx';
 import { useWitaClock } from '../hooks/useWitaClock.ts';
 import { api } from '../services/api.ts';
@@ -300,6 +301,137 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ profile, onManageHolid
     doc.save(`REKAP-${tab.toUpperCase()}-${clock.isoDate}.pdf`);
   };
 
+  const handleDownloadExcel = async () => {
+    const headerCell = (value: string) => ({
+      value,
+      fontWeight: 'bold' as const,
+      backgroundColor: '#62260a',
+      color: '#FFFFFF',
+    });
+
+    const rows: Row[] = [
+      [{ value: profile?.namaLembaga ?? 'LKP AQILA SA-IJAAN', fontWeight: 'bold', fontSize: 13 }],
+      [{ value: reportTitle, fontWeight: 'bold' }],
+      [{ value: `Dicetak: ${clock.dateString} · ${clock.timeString} WITA` }],
+    ];
+
+    if (scheduleSummaryText) {
+      rows.push([{ value: scheduleSummaryText }]);
+    }
+    rows.push([]);
+
+    if (tab === 'harian') {
+      rows.push([
+        headerCell('No'),
+        headerCell('Nama Lengkap'),
+        headerCell('NIS'),
+        headerCell('Sesi'),
+        headerCell('Waktu'),
+        headerCell('Status'),
+        headerCell('Keterangan'),
+      ]);
+      for (const r of dailyRows) {
+        rows.push([
+          { type: Number, value: r.no },
+          { type: String, value: r.nama },
+          { type: String, value: r.nis },
+          { type: String, value: r.sesi },
+          { type: String, value: r.jamHadir === 'MANUAL' ? 'Manual' : `${r.jamHadir} WITA` },
+          { type: String, value: r.status },
+          { type: String, value: r.keterangan || '-' },
+        ]);
+      }
+    } else if (tab === 'mingguan') {
+      rows.push([
+        headerCell('Nama Lengkap'),
+        headerCell('NIS'),
+        headerCell('Sesi'),
+        headerCell('Hadir'),
+        headerCell('Sakit'),
+        headerCell('Izin'),
+        headerCell('Tanpa Ket.'),
+        headerCell('Total Tdk Hadir'),
+        headerCell('Persentase (%)'),
+        headerCell('Keterangan'),
+      ]);
+      for (const r of weeklyRows) {
+        rows.push([
+          { type: String, value: r.nama },
+          { type: String, value: r.nis },
+          { type: String, value: r.sesi },
+          { type: Number, value: r.jumlahHadir },
+          { type: Number, value: r.jumlahSakit },
+          { type: Number, value: r.jumlahIzin },
+          { type: Number, value: r.jumlahTanpaKeterangan },
+          { type: Number, value: r.jumlahTidakHadir },
+          { type: Number, value: r.persentaseKehadiran },
+          { type: String, value: r.catatan || '-' },
+        ]);
+      }
+    } else if (tab === 'bulanan') {
+      rows.push([
+        headerCell('Nama Lengkap'),
+        headerCell('NIS'),
+        headerCell('Hadir'),
+        headerCell('Sakit'),
+        headerCell('Izin'),
+        headerCell('Tanpa Ket.'),
+        headerCell('Total Tdk Hadir'),
+        headerCell('Kuota'),
+        headerCell('Persentase (%)'),
+        headerCell('Keterangan'),
+      ]);
+      for (const r of monthlyRows) {
+        rows.push([
+          { type: String, value: r.nama },
+          { type: String, value: r.nis },
+          { type: Number, value: r.jumlahHadir },
+          { type: Number, value: r.jumlahSakit },
+          { type: Number, value: r.jumlahIzin },
+          { type: Number, value: r.jumlahTanpaKeterangan },
+          { type: Number, value: r.jumlahTidakHadir },
+          { type: Number, value: r.kuotaKehadiran },
+          { type: Number, value: r.persentaseKehadiran },
+          { type: String, value: r.catatan || '-' },
+        ]);
+      }
+    } else if (tab === 'peserta' && studentDetail) {
+      rows.push([
+        { value: `Nama: ${studentDetail.student.namaLengkap}`, fontWeight: 'bold' },
+        { value: `NIS: ${studentDetail.student.nis}` },
+        { value: `Sesi: ${studentDetail.namaSesi}` },
+      ]);
+      rows.push([
+        {
+          value: `Hadir: ${studentDetail.totalKehadiran}/${studentDetail.student.kuotaKehadiran} (${studentDetail.persentaseKuota}%) · Sakit: ${studentDetail.totalSakit} · Izin: ${studentDetail.totalIzin} · Tanpa Ket.: ${studentDetail.totalTanpaKeterangan}`,
+        },
+      ]);
+      rows.push([]);
+      rows.push([
+        headerCell('No'),
+        headerCell('Tanggal'),
+        headerCell('Waktu'),
+        headerCell('Sesi'),
+        headerCell('Status'),
+        headerCell('Keterangan'),
+      ]);
+      studentDetail.riwayat.forEach((r, i) => {
+        rows.push([
+          { type: Number, value: i + 1 },
+          { type: String, value: r.tanggal },
+          { type: String, value: r.waktuScan === 'MANUAL' ? 'Manual' : `${r.waktuScan} WITA` },
+          { type: String, value: r.namaSesi },
+          { type: String, value: r.statusKehadiran },
+          { type: String, value: r.keterangan || '-' },
+        ]);
+      });
+    }
+
+    await writeXlsxFile(rows, {
+      sheet: `Rekap ${tab}`,
+    }).toFile(`REKAP-${tab.toUpperCase()}-${clock.isoDate}.xlsx`);
+  };
+
   return (
     <div className="space-y-5">
       {/* Report Type Tabs & Filters */}
@@ -347,6 +479,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ profile, onManageHolid
             >
               <Printer className="w-4 h-4" />
               <span>Cetak A4</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadExcel}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#15803D] text-xs font-semibold text-[#15803D] hover:bg-emerald-50 whitespace-nowrap cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Export Excel</span>
             </button>
             <button
               type="button"

@@ -64,7 +64,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onProfileUpdated }) =>
                 Database:{' '}
                 <strong
                   className={
-                    profile.databaseMode === 'sheets' && profile.databaseConnected
+                    (profile.databaseMode === 'postgres' || profile.databaseMode === 'sheets') &&
+                    profile.databaseConnected
                       ? 'text-[#15803D]'
                       : 'text-[#915032]'
                   }
@@ -73,12 +74,21 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onProfileUpdated }) =>
                 </strong>
               </p>
               <p className="text-xs text-[#6B584E] mt-0.5">
-                Spreadsheet ID:{' '}
-                <span className="font-mono text-[#1F1612]">{profile.spreadsheetId}</span>
+                {profile.databaseMode === 'postgres' ? (
+                  <>
+                    Penyimpanan:{' '}
+                    <span className="font-mono text-[#1F1612]">PostgreSQL (Neon / Vercel)</span>
+                  </>
+                ) : (
+                  <>
+                    Spreadsheet ID:{' '}
+                    <span className="font-mono text-[#1F1612]">{profile.spreadsheetId}</span>
+                  </>
+                )}
                 <span className="mx-2">·</span>
-                Cloudinary:{' '}
+                Foto:{' '}
                 <span className="font-semibold text-[#1F1612]">
-                  {profile.cloudinaryConfigured ? 'Aktif' : 'Penyimpanan Lokal (Env belum diisi)'}
+                  {profile.cloudinaryConfigured ? 'Cloudinary Aktif' : 'Penyimpanan Lokal'}
                 </span>
               </p>
             </div>
@@ -90,23 +100,21 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onProfileUpdated }) =>
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#D8CAC2] text-xs font-semibold text-[#62260a] hover:bg-[#FAF5F2] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <HelpCircle className="w-4 h-4" />
-            <span>{showGuide ? 'Tutup Panduan Deploy' : 'Panduan Google Sheets & Vercel'}</span>
+            <span>{showGuide ? 'Tutup Panduan Deploy' : 'Panduan Database Vercel'}</span>
           </button>
         </div>
 
         {showGuide && (
           <div className="mt-5 pt-5 border-t border-[#EFE7E2] text-xs text-[#1F1612] space-y-2 leading-relaxed">
             <div className="font-bold text-[#62260a]">
-              Panduan Menghubungkan Google Spreadsheet, Cloudinary & Vercel:
+              Cara Paling Mudah Menghubungkan Database Permanen di Vercel (Neon Postgres 1-Klik):
             </div>
             <ol className="list-decimal pl-5 space-y-1 text-[#6B584E]">
-              <li>Buat Google Spreadsheet baru dan salin ID-nya dari URL (<code className="font-mono">/d/SPREADSHEET_ID/edit</code>).</li>
-              <li>Buka Google Cloud Console, aktifkan <strong>Google Sheets API</strong> pada project Anda.</li>
-              <li>Buat <strong>Service Account</strong>, lalu buat JSON Key dan salin <code className="font-mono">client_email</code> serta <code className="font-mono">private_key</code>.</li>
-              <li>Bagikan (Share) Google Spreadsheet kepada email Service Account tersebut sebagai <strong>Editor</strong>. Sheet <code className="font-mono">PESERTA, SESI, KEHADIRAN, PROFIL, NOTIFIKASI</code> dibuat otomatis saat aplikasi terhubung.</li>
-              <li>Buat akun <strong>Cloudinary</strong> dan catat <code className="font-mono">Cloud Name</code>, <code className="font-mono">API Key</code>, dan <code className="font-mono">API Secret</code>.</li>
-              <li>Isi Environment Variables (<code className="font-mono">GOOGLE_SHEET_ID</code>, <code className="font-mono">GOOGLE_SERVICE_ACCOUNT_EMAIL</code>, <code className="font-mono">GOOGLE_PRIVATE_KEY</code>, <code className="font-mono">CLOUDINARY_*</code>) di AI Studio Secrets atau Vercel Project Settings.</li>
-              <li>Push source code ke GitHub, hubungkan repository ke Vercel, lalu deploy dan uji endpoint online.</li>
+              <li>Buka Project Anda di <strong>vercel.com</strong>, lalu klik tab <strong>Storage</strong>.</li>
+              <li>Klik <strong>Create Database</strong> → pilih <strong>Neon (Serverless Postgres)</strong> → pilih paket <strong>Free</strong>.</li>
+              <li>Klik <strong>Create / Connect</strong> — Vercel otomatis menambahkan variabel <code className="font-mono">DATABASE_URL</code> ke project Anda tanpa perlu salin kunci manual.</li>
+              <li>Buka tab <strong>Deployments</strong> → klik ikon <strong>⋮</strong> pada baris paling atas → klik <strong>Redeploy</strong>.</li>
+              <li>Setelah selesai, tabel database otomatis terbuat sendiri dan status di halaman ini langsung berubah menjadi <strong>Terhubung ke Database PostgreSQL (Neon)</strong>.</li>
             </ol>
           </div>
         )}

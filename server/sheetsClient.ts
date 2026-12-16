@@ -86,7 +86,10 @@ export function getSheetsConfigFromEnv(): SheetsConfig | null {
   const rawKey = (process.env.GOOGLE_PRIVATE_KEY ?? '').trim();
   if (!spreadsheetId || !clientEmail || !rawKey) return null;
 
-  const privateKey = rawKey.replace(/\\n/g, '\n');
+  const privateKey = rawKey
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\n/g, '\n')
+    .replace(/\r\n/g, '\n');
   return { spreadsheetId, clientEmail, privateKey };
 }
 

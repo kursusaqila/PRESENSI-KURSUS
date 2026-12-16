@@ -60,7 +60,7 @@ export interface CourseProfile {
   namaOperator: string;
   zonaWaktu: string;
   spreadsheetId?: string;
-  databaseMode?: 'sheets' | 'local';
+  databaseMode?: 'postgres' | 'sheets' | 'local';
   databaseConnected?: boolean;
   databaseStatusMessage?: string;
   cloudinaryConfigured?: boolean;

@@ -4,12 +4,14 @@ import {
   ChevronRight,
   CreditCard,
   Edit3,
+  FileSpreadsheet,
   History,
   Plus,
   Search,
   UserCheck,
   UserX,
 } from 'lucide-react';
+import writeXlsxFile, { type Row } from 'write-excel-file/browser';
 import { api } from '../services/api.ts';
 import type { Session, Student } from '../types/index.ts';
 import { IdCardModal } from '../components/IdCardModal.tsx';
@@ -84,6 +86,47 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
     }
   };
 
+  const handleExportExcel = async () => {
+    try {
+      const res = await api.getAllStudentsBasic();
+      const headerCell = (value: string) => ({
+        value,
+        fontWeight: 'bold' as const,
+        backgroundColor: '#62260a',
+        color: '#FFFFFF',
+      });
+      const rows: Row[] = [
+        [
+          headerCell('No'),
+          headerCell('NIS'),
+          headerCell('Nama Lengkap'),
+          headerCell('Sesi'),
+          headerCell('Total Hadir'),
+          headerCell('Kuota'),
+          headerCell('Nomor HP'),
+          headerCell('Status'),
+          headerCell('Tanggal Daftar'),
+        ],
+        ...res.items.map((st, idx): Row => [
+          { type: Number, value: idx + 1 },
+          { type: String, value: st.nis },
+          { type: String, value: st.namaLengkap },
+          { type: String, value: sessionMap.get(st.sesiId) ?? st.sesiId },
+          { type: Number, value: st.totalKehadiran ?? 0 },
+          { type: Number, value: st.kuotaKehadiran },
+          { type: String, value: st.nomorHp || '-' },
+          { type: String, value: st.status },
+          { type: String, value: st.tanggalDaftar },
+        ]),
+      ];
+      await writeXlsxFile(rows, {
+        sheet: 'Peserta Didik',
+      }).toFile('DATA-PESERTA-LKP-AQILA.xlsx');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengekspor data peserta.');
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Toolbar */}
@@ -136,17 +179,28 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setEditingStudent(null);
-            setFormOpen(true);
-          }}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#62260a] hover:bg-[#4e1d07] text-white text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Tambah Peserta</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-[#15803D] text-[#15803D] hover:bg-emerald-50 text-sm font-semibold whitespace-nowrap cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>Export Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setEditingStudent(null);
+              setFormOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#62260a] hover:bg-[#4e1d07] text-white text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tambah Peserta</span>
+          </button>
+        </div>
       </div>
 
       {errorMsg && (
