@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Edit3, Plus, Trash2, Volume2, X } from 'lucide-react';
-import { playLoudSessionBell } from '../hooks/useSessionAlarm.ts';
+import {
+  BELL_TONE_OPTIONS,
+  type BellToneId,
+  getSelectedBellTone,
+  playLoudSessionBell,
+  setSelectedBellTone,
+} from '../hooks/useSessionAlarm.ts';
 import { api } from '../services/api.ts';
 import type { Session, SessionStatus } from '../types/index.ts';
 
 export const SessionsPage: React.FC = () => {
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [bellTone, setBellTone] = useState<BellToneId>(() => getSelectedBellTone());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -113,6 +120,32 @@ export const SessionsPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <select
+            value={bellTone}
+            onChange={(e) => {
+              const nextTone = e.target.value as BellToneId;
+              setBellTone(nextTone);
+              setSelectedBellTone(nextTone);
+              const AudioCtx =
+                window.AudioContext ||
+                (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+              if (!AudioCtx) return;
+              const ctx = new AudioCtx();
+              void ctx.resume().then(() => {
+                playLoudSessionBell(ctx, nextTone);
+                window.setTimeout(() => void ctx.close(), 2400);
+              });
+            }}
+            aria-label="Pilih nada dering bel"
+            className="px-3 py-2.5 text-xs font-semibold border border-[#D8CAC2] rounded-lg bg-white text-[#62260a] focus:outline-none focus:border-[#62260a] cursor-pointer"
+          >
+            {BELL_TONE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
           <button
             type="button"
             onClick={() => {
@@ -122,8 +155,8 @@ export const SessionsPage: React.FC = () => {
               if (!AudioCtx) return;
               const ctx = new AudioCtx();
               void ctx.resume().then(() => {
-                playLoudSessionBell(ctx);
-                window.setTimeout(() => void ctx.close(), 2000);
+                playLoudSessionBell(ctx, bellTone);
+                window.setTimeout(() => void ctx.close(), 2400);
               });
             }}
             className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-[#D8CAC2] text-xs font-semibold text-[#62260a] hover:bg-[#FAF5F2] whitespace-nowrap shrink-0 cursor-pointer"
