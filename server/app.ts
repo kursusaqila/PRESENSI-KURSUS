@@ -381,7 +381,7 @@ export function createApiApp(): Express {
 
       if (type === 'harian') {
         const date = String(req.query.date ?? now.tanggal);
-        const rows = buildDailyReport(attendance, date);
+        const rows = buildDailyReport(attendance, date, students, sessions);
         const holiday = holidays.find((h) => h.tanggal === date) ?? null;
         res.json({
           type,

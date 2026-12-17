@@ -19,7 +19,7 @@ test('profile institution name and fast attendance scan lifecycle', async () => 
   const profile = await dataStore.getProfile();
   assert.equal(profile.namaLembaga, 'LKP AQILA SA-IJAAN');
 
-  // Scan Sesi 1 student while Mode Sesi is SESI-2 (cross-session flexibility)
+  // Scan Sesi 1 student while Mode Sesi is SESI-2 -> allowed, and MUST remain recorded under SESI-1
   const okScan = await dataStore.scanAttendance({
     nis: '2026.01.001',
     idempotencyKey: 'idem-1',
@@ -28,7 +28,9 @@ test('profile institution name and fast attendance scan lifecycle', async () => 
   assert.equal(okScan.statusHttp, 200);
   assert.equal(okScan.body.ok, true);
   assert.equal(okScan.body.code, 'BERHASIL_ABSEN');
-  assert.equal(okScan.body.record?.idSesi, 'SESI-2');
+  assert.equal(okScan.body.record?.idSesi, 'SESI-1');
+  assert.equal(okScan.body.record?.namaSesi, 'Sesi 1');
+  assert.equal(okScan.body.session?.idSesi, 'SESI-1');
 
   // Idempotent retry returns same BERHASIL_ABSEN without duplicating
   const retryScan = await dataStore.scanAttendance({
@@ -63,14 +65,25 @@ test('profile institution name and fast attendance scan lifecycle', async () => 
   assert.equal(missingScan.statusHttp, 404);
   assert.equal(missingScan.body.code, 'TIDAK_DITEMUKAN');
 
-  // Sesi 2 student scanning in Sesi 1 is also allowed on their first scan of the day
+  // Sesi 2 student scanning in Sesi 1 is allowed on first scan and stays recorded under SESI-2
   const crossScanOtherWay = await dataStore.scanAttendance({
     nis: '2026.02.001',
     sessionIdOverride: 'SESI-1',
   });
   assert.equal(crossScanOtherWay.statusHttp, 200);
   assert.equal(crossScanOtherWay.body.code, 'BERHASIL_ABSEN');
-  assert.equal(crossScanOtherWay.body.record?.idSesi, 'SESI-1');
+  assert.equal(crossScanOtherWay.body.record?.idSesi, 'SESI-2');
+  assert.equal(crossScanOtherWay.body.record?.namaSesi, 'Sesi 2');
+
+  const dash = await dataStore.getDashboardData();
+  const s1Stat = dash.sessionStats.find((s) => s.idSesi === 'SESI-1');
+  const s2Stat = dash.sessionStats.find((s) => s.idSesi === 'SESI-2');
+  assert.ok(s1Stat && s2Stat);
+  assert.equal(s1Stat.jumlahHadir + s1Stat.jumlahBelumHadir, s1Stat.jumlahTerdaftar);
+  assert.equal(s2Stat.jumlahHadir + s2Stat.jumlahBelumHadir, s2Stat.jumlahTerdaftar);
+  const auliaInToday = dash.hadirHariIniList.find((r) => r.nis === '2026.01.001');
+  assert.equal(auliaInToday?.idSesi, 'SESI-1');
+  assert.equal(auliaInToday?.namaSesi, 'Sesi 1');
 });
 
 test('1000+ students scale benchmark keeps scan lookup & write under 50ms locally', async () => {

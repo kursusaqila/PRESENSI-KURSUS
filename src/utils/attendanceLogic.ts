@@ -179,26 +179,25 @@ export function computeSessionStats(
   const activeStudents = students.filter((s) => s.status === 'Aktif');
   const presentNisToday = new Set<string>();
   const nonPresentByNis = new Map<string, AttendanceRecord>();
-  const presentCountBySession = new Map<string, number>();
 
   for (const rec of todayRecords) {
+    const nis = normalizeNisInput(rec.nis);
     if (rec.statusKehadiran === 'Hadir') {
-      presentNisToday.add(rec.nis);
-      presentCountBySession.set(
-        rec.idSesi,
-        (presentCountBySession.get(rec.idSesi) ?? 0) + 1,
-      );
+      presentNisToday.add(nis);
     } else {
-      nonPresentByNis.set(rec.nis, rec);
+      nonPresentByNis.set(nis, rec);
     }
   }
 
   return sessions.map((session) => {
     const enrolled = activeStudents.filter((st) => st.sesiId === session.idSesi);
+    const jumlahHadir = enrolled.filter((st) =>
+      presentNisToday.has(normalizeNisInput(st.nis)),
+    ).length;
     const belumHadir = enrolled
-      .filter((st) => !presentNisToday.has(st.nis))
+      .filter((st) => !presentNisToday.has(normalizeNisInput(st.nis)))
       .map((st) => {
-        const excuse = nonPresentByNis.get(st.nis);
+        const excuse = nonPresentByNis.get(normalizeNisInput(st.nis));
         return {
           nis: st.nis,
           namaLengkap: st.namaLengkap,
@@ -207,8 +206,6 @@ export function computeSessionStats(
           keterangan: excuse?.keterangan,
         };
       });
-
-    const jumlahHadir = presentCountBySession.get(session.idSesi) ?? 0;
 
     return {
       idSesi: session.idSesi,
@@ -227,19 +224,28 @@ export function computeSessionStats(
 export function buildDailyReport(
   records: AttendanceRecord[],
   targetDate: string,
+  students: Student[] = [],
+  sessions: Session[] = [],
 ): DailyReportRow[] {
+  const studentByNis = new Map(students.map((st) => [normalizeNisInput(st.nis), st]));
+  const sessionById = new Map(sessions.map((s) => [s.idSesi, s]));
+
   return records
     .filter((r) => r.tanggal === targetDate)
     .sort((a, b) => b.waktuScan.localeCompare(a.waktuScan))
-    .map((r, idx) => ({
-      no: idx + 1,
-      nama: r.namaLengkap,
-      nis: r.nis,
-      sesi: r.namaSesi,
-      jamHadir: r.waktuScan,
-      status: r.statusKehadiran,
-      keterangan: r.keterangan ?? '',
-    }));
+    .map((r, idx) => {
+      const student = studentByNis.get(normalizeNisInput(r.nis));
+      const homeSession = student ? sessionById.get(student.sesiId) : undefined;
+      return {
+        no: idx + 1,
+        nama: r.namaLengkap,
+        nis: r.nis,
+        sesi: homeSession?.namaSesi ?? r.namaSesi,
+        jamHadir: r.waktuScan,
+        status: r.statusKehadiran,
+        keterangan: r.keterangan ?? '',
+      };
+    });
 }
 
 function summarizeAbsenceReasons(

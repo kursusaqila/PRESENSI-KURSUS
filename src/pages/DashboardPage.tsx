@@ -77,11 +77,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             if (alreadyInList) return prev;
 
             const updatedList = [newRec, ...prev.hadirHariIniList];
+            const targetSesiId = res.student?.sesiId ?? newRec.idSesi;
             const updatedSessionStats = prev.sessionStats.map((st) => {
+              const wasAbsentHere = st.pesertaBelumHadir.some((a) => a.nis === newRec.nis);
               const nextAbsent = st.pesertaBelumHadir.filter((a) => a.nis !== newRec.nis);
               return {
                 ...st,
-                jumlahHadir: st.idSesi === newRec.idSesi ? st.jumlahHadir + 1 : st.jumlahHadir,
+                jumlahHadir:
+                  st.idSesi === targetSesiId || wasAbsentHere
+                    ? st.jumlahHadir + 1
+                    : st.jumlahHadir,
                 jumlahBelumHadir: nextAbsent.length,
                 pesertaBelumHadir: nextAbsent,
               };

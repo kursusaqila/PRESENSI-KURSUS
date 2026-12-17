@@ -549,6 +549,10 @@ class AttendanceDataStore {
         };
       }
 
+      const recordedSession = studentSession ?? targetSession;
+      const recordedSessionId = recordedSession.idSesi;
+      const recordedSessionName = recordedSession.namaSesi;
+
       // Limit attendance to strictly 1 scan per calendar day per student (across any session)
       const lookupKey = buildAttendanceLookupKey(now.tanggal, student.nis);
       if (this.attendanceKeySet.has(lookupKey)) {
@@ -562,7 +566,7 @@ class AttendanceDataStore {
             code: 'SUDAH_ABSEN',
             message: 'ANDA SUDAH PRESENSI HARI INI.',
             subMessage: existingRec
-              ? `Kehadiran dibatasi 1 kali per hari. Tercatat hadir pukul ${existingRec.waktuScan} WITA (${existingRec.namaSesi}).`
+              ? `Kehadiran dibatasi 1 kali per hari. Tercatat hadir pukul ${existingRec.waktuScan} WITA (${recordedSessionName}).`
               : 'Kehadiran Anda hari ini sudah tercatat (maksimal 1 kali per hari).',
             student: {
               id: student.id,
@@ -574,12 +578,19 @@ class AttendanceDataStore {
               totalKehadiran: this.totalCountByNis.get(student.nis) ?? 0,
             },
             session: {
-              idSesi: existingRec?.idSesi ?? targetSession.idSesi,
-              namaSesi: existingRec?.namaSesi ?? targetSession.namaSesi,
-              jamMulai: targetSession.jamMulai,
-              jamSelesai: targetSession.jamSelesai,
+              idSesi: recordedSessionId,
+              namaSesi: recordedSessionName,
+              jamMulai: recordedSession.jamMulai,
+              jamSelesai: recordedSession.jamSelesai,
             },
-            record: existingRec ? { ...existingRec, fotoUrl: student.fotoUrl } : undefined,
+            record: existingRec
+              ? {
+                  ...existingRec,
+                  idSesi: recordedSessionId,
+                  namaSesi: recordedSessionName,
+                  fotoUrl: student.fotoUrl,
+                }
+              : undefined,
             latencyMs: Math.round(performance.now() - tStart),
           },
         };
@@ -598,8 +609,8 @@ class AttendanceDataStore {
         waktuScan: now.waktu,
         nis: student.nis,
         namaLengkap: student.namaLengkap,
-        idSesi: targetSession.idSesi,
-        namaSesi: targetSession.namaSesi,
+        idSesi: recordedSessionId,
+        namaSesi: recordedSessionName,
         statusKehadiran: 'Hadir',
         keterangan: '',
         createdAt: now.iso,
@@ -681,10 +692,10 @@ class AttendanceDataStore {
           totalKehadiran: nextCount,
         },
         session: {
-          idSesi: targetSession.idSesi,
-          namaSesi: targetSession.namaSesi,
-          jamMulai: targetSession.jamMulai,
-          jamSelesai: targetSession.jamSelesai,
+          idSesi: recordedSession.idSesi,
+          namaSesi: recordedSession.namaSesi,
+          jamMulai: recordedSession.jamMulai,
+          jamSelesai: recordedSession.jamSelesai,
         },
         record: { ...newRecord, fotoUrl: updatedStudent.fotoUrl },
         latencyMs: Math.round(performance.now() - tStart),
@@ -709,10 +720,16 @@ class AttendanceDataStore {
     const todayAllRecords = this.attendance
       .filter((r) => r.tanggal === now.tanggal)
       .sort((a, b) => b.waktuScan.localeCompare(a.waktuScan))
-      .map((r) => ({
-        ...r,
-        fotoUrl: this.studentsByNis.get(r.nis)?.fotoUrl ?? '',
-      }));
+      .map((r) => {
+        const st = this.studentsByNis.get(normalizeNisInput(r.nis));
+        const homeSession = st ? this.sessionsById.get(st.sesiId) : undefined;
+        return {
+          ...r,
+          idSesi: st?.sesiId ?? r.idSesi,
+          namaSesi: homeSession?.namaSesi ?? (st?.sesiId || r.namaSesi),
+          fotoUrl: st?.fotoUrl ?? '',
+        };
+      });
 
     const todayPresentRecords = todayAllRecords.filter((r) => r.statusKehadiran === 'Hadir');
 
@@ -1385,10 +1402,16 @@ class AttendanceDataStore {
     const holiday = this.holidays.find((h) => h.tanggal === targetDate) ?? null;
     const records = this.attendance
       .filter((r) => r.tanggal === targetDate)
-      .map((r) => ({
-        ...r,
-        fotoUrl: this.studentsByNis.get(r.nis)?.fotoUrl ?? '',
-      }));
+      .map((r) => {
+        const st = this.studentsByNis.get(normalizeNisInput(r.nis));
+        const homeSession = st ? this.sessionsById.get(st.sesiId) : undefined;
+        return {
+          ...r,
+          idSesi: st?.sesiId ?? r.idSesi,
+          namaSesi: homeSession?.namaSesi ?? (st?.sesiId || r.namaSesi),
+          fotoUrl: st?.fotoUrl ?? '',
+        };
+      });
 
     return {
       date: targetDate,
@@ -1424,8 +1447,8 @@ class AttendanceDataStore {
 
     const now = getWitaNowParts();
     const targetSession =
-      (input.sessionId ? this.sessionsById.get(input.sessionId) : undefined) ??
       this.sessionsById.get(student.sesiId) ??
+      (input.sessionId ? this.sessionsById.get(input.sessionId) : undefined) ??
       this.sessions[0];
 
     const existingIdx = this.attendance.findIndex(

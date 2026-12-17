@@ -160,6 +160,34 @@ test('computes session stats accurately and keeps Sakit/Izin students out of pre
     buildAttendanceLookupKey('2026-12-08', '2026.01.001'),
     '2026-12-08::2026.01.001',
   );
+
+  // Even if a legacy record from earlier today has idSesi = 'SESI-2' for a Sesi 1 student,
+  // Statistik Sesi and Laporan Harian still attribute them to their original session ('SESI-1').
+  const crossSessionRecords: AttendanceRecord[] = [
+    {
+      ...todayRecords[0],
+      idSesi: 'SESI-2',
+      namaSesi: 'Sesi 2',
+    },
+  ];
+  const crossStats = computeSessionStats(
+    SAMPLE_SESSIONS,
+    SAMPLE_STUDENTS,
+    crossSessionRecords,
+    counts,
+  );
+  assert.equal(crossStats[0].jumlahHadir, 1);
+  assert.equal(crossStats[0].jumlahBelumHadir, 1);
+  assert.equal(crossStats[1].jumlahHadir, 0);
+  assert.equal(crossStats[1].jumlahBelumHadir, 1);
+
+  const dailyCross = buildDailyReport(
+    crossSessionRecords,
+    '2026-12-08',
+    SAMPLE_STUDENTS,
+    SAMPLE_SESSIONS,
+  );
+  assert.equal(dailyCross[0].sesi, 'Sesi 1');
 });
 
 test('builds daily, weekly (5-day Mon-Fri), and monthly reports with holidays and absence reasons', () => {
