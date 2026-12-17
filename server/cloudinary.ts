@@ -104,7 +104,7 @@ export async function uploadStudentPhoto(params: {
   if (postgresClient.isConfigured()) {
     try {
       await postgresClient.savePhoto(filename, mime, stripped);
-      return { url: `/uploads/${filename}`, storage: 'postgres' };
+      return { url: `/api/photos/${filename}`, storage: 'postgres' };
     } catch {
       // Fall back to local temp storage if Postgres write temporarily fails
     }
@@ -116,5 +116,5 @@ export async function uploadStudentPhoto(params: {
     throw new Error('Path upload tidak valid.');
   }
   await fs.promises.writeFile(target, buffer);
-  return { url: `/uploads/${filename}`, storage: 'local' };
+  return { url: `/api/photos/${filename}`, storage: 'local' };
 }

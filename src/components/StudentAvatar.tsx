@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 interface StudentAvatarProps {
   src?: string;
@@ -11,6 +11,10 @@ interface StudentAvatarProps {
 export const StudentAvatar: React.FC<StudentAvatarProps> = React.memo(
   ({ src, name, sizeClass = 'w-10 h-10', priority = false, roundedClass = 'rounded-lg' }) => {
     const [failed, setFailed] = useState(false);
+
+    useEffect(() => {
+      setFailed(false);
+    }, [src]);
 
     const initials = name
       .split(/\s+/)

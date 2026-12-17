@@ -17,7 +17,7 @@ export function createApiApp(): Express {
   app.use(express.json({ limit: '4mb' }));
 
   // Serve uploaded student photos safely from disk or PostgreSQL cloud storage
-  app.get('/uploads/:filename', async (req: Request, res: Response) => {
+  const handleServePhoto = async (req: Request, res: Response) => {
     const rawName = String(req.params.filename ?? '');
     const safeName = path.basename(rawName);
     const resolved = resolveSafeUploadPath(safeName);
@@ -47,7 +47,10 @@ export function createApiApp(): Express {
     }
 
     res.status(404).end();
-  });
+  };
+
+  app.get('/api/photos/:filename', handleServePhoto);
+  app.get('/uploads/:filename', handleServePhoto);
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, timeWita: getWitaNowParts().iso });

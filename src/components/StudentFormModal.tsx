@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Upload, X } from 'lucide-react';
+import { CheckCircle2, Upload, X } from 'lucide-react';
 import { api } from '../services/api.ts';
 import type { Session, Student, StudentStatus } from '../types/index.ts';
 import { isValidNis, normalizeNisInput } from '../utils/attendanceLogic.ts';
@@ -19,7 +19,8 @@ async function compressImageToBase64(file: File): Promise<{ base64Data: string; 
     reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
     reader.onload = () => {
       const img = new Image();
-      img.onerror = () => reject(new Error('Format gambar tidak dapat diproses.'));
+      img.onerror = () =>
+        reject(new Error('Format gambar tidak didukung browser. Gunakan JPG, PNG, atau WebP.'));
       img.onload = () => {
         const maxDim = 480;
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
@@ -33,6 +34,8 @@ async function compressImageToBase64(file: File): Promise<{ base64Data: string; 
           reject(new Error('Canvas tidak tersedia.'));
           return;
         }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
         const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
         resolve({ base64Data: dataUrl, mimeType: 'image/jpeg' });
@@ -56,6 +59,8 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
   const [kuotaKehadiran, setKuotaKehadiran] = useState(70);
   const [nomorHp, setNomorHp] = useState('');
   const [fotoUrl, setFotoUrl] = useState('');
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [photoSavedNotice, setPhotoSavedNotice] = useState('');
   const [status, setStatus] = useState<StudentStatus>('Aktif');
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -64,6 +69,8 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setError('');
+    setPhotoSavedNotice('');
+    setPreviewUrl('');
     if (editingStudent) {
       setNis(editingStudent.nis);
       setNamaLengkap(editingStudent.namaLengkap);
@@ -81,20 +88,37 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
       setFotoUrl('');
       setStatus('Aktif');
     }
-  }, [open, editingStudent, sessions]);
+    // Only reset form state when modal opens or the target student changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingStudent?.id]);
 
   if (!open) return null;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setError('');
+    setPhotoSavedNotice('');
     setUploading(true);
     try {
       const compressed = await compressImageToBase64(file);
+      // Show crisp local preview immediately while uploading
+      setPreviewUrl(compressed.base64Data);
       const uploaded = await api.uploadPhoto(compressed);
       setFotoUrl(uploaded.url);
+      setPreviewUrl(uploaded.url);
+
+      // If editing an existing student, persist the new photo URL immediately so it is never lost
+      if (editingStudent) {
+        const res = await api.updateStudent(editingStudent.id, { fotoUrl: uploaded.url });
+        onSaved(res.student);
+        setPhotoSavedNotice('Foto berhasil diunggah dan langsung tersimpan ke data peserta.');
+      } else {
+        setPhotoSavedNotice('Foto berhasil diunggah — silakan klik Simpan Peserta.');
+      }
     } catch (err) {
+      setPreviewUrl('');
       setError(err instanceof Error ? err.message : 'Gagal mengunggah foto.');
     } finally {
       setUploading(false);
@@ -138,6 +162,8 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
     }
   };
 
+  const activeAvatarSrc = previewUrl || fotoUrl;
+
   return (
     <div
       role="dialog"
@@ -154,18 +180,19 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Tutup form peserta"
-            className="p-1.5 rounded-lg text-[#6B584E] hover:bg-[#FAF5F2]"
+            className="p-1.5 rounded-lg text-[#6B584E] hover:bg-[#FAF5F2] cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
-          <div className="flex items-center gap-4 pb-2 border-b border-[#EFE7E2]">
+          <div className="flex items-center gap-4 pb-3 border-b border-[#EFE7E2]">
             <StudentAvatar
-              src={fotoUrl}
+              src={activeAvatarSrc}
               name={namaLengkap || 'Peserta'}
               sizeClass="w-16 h-16"
+              priority={true}
             />
             <div className="flex-1 min-w-0">
               <label
@@ -178,13 +205,20 @@ export const StudentFormModal: React.FC<StudentFormModalProps> = ({
               <input
                 id="student-photo-upload"
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
+                accept="image/*"
                 onChange={handleFileChange}
                 className="sr-only"
               />
-              <p className="text-xs text-[#6B584E] mt-1.5">
-                JPG/PNG/WebP terkompresi otomatis (disimpan ke Cloudinary / server).
-              </p>
+              {photoSavedNotice ? (
+                <p className="text-xs font-semibold text-[#15803D] mt-1.5 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{photoSavedNotice}</span>
+                </p>
+              ) : (
+                <p className="text-xs text-[#6B584E] mt-1.5">
+                  JPG/PNG/WebP terkompresi otomatis (disimpan ke Cloud / Database).
+                </p>
+              )}
             </div>
           </div>
 

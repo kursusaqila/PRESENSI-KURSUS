@@ -45,7 +45,10 @@ function getLocalDbPath(): string {
   return path.join(getLocalDbDir(), 'aqila-db.json');
 }
 
-const CACHE_TTL_MS = 60 * 1000;
+const IS_SERVERLESS = Boolean(
+  process.env.VERCEL || process.env.VERCEL_ENV || process.env.AWS_LAMBDA_FUNCTION_NAME,
+);
+const CACHE_TTL_MS = IS_SERVERLESS ? 2 * 1000 : 60 * 1000;
 const IDEMPOTENCY_TTL_MS = 60 * 1000;
 
 class AttendanceDataStore {
@@ -950,9 +953,10 @@ class AttendanceDataStore {
     const remainingAttendance = this.attendance.filter((r) => r.nis !== target.nis);
     const removedAttendanceCount = this.attendance.length - remainingAttendance.length;
 
-    const photoId = target.fotoUrl.startsWith('/uploads/')
-      ? path.basename(target.fotoUrl)
-      : null;
+    const photoId =
+      target.fotoUrl.startsWith('/uploads/') || target.fotoUrl.startsWith('/api/photos/')
+        ? path.basename(target.fotoUrl)
+        : null;
 
     if (this.isPostgresActive()) {
       await postgresClient.deleteStudent(target.id, target.nis, photoId);
