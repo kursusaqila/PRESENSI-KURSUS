@@ -5,7 +5,9 @@ import {
   CalendarOff,
   ClipboardCheck,
   FileSpreadsheet,
+  GraduationCap,
   LayoutDashboard,
+  Megaphone,
   Users,
   X,
 } from 'lucide-react';
@@ -14,8 +16,10 @@ export type NavKey =
   | 'dashboard'
   | 'manual'
   | 'students'
+  | 'educators'
   | 'sessions'
   | 'holidays'
+  | 'announcements'
   | 'reports'
   | 'profile';
 
@@ -31,8 +35,10 @@ const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: React.FC<{ className?
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { key: 'manual', label: 'Presensi Manual', icon: ClipboardCheck },
   { key: 'students', label: 'Peserta Didik', icon: Users },
+  { key: 'educators', label: 'Tim Pendidik', icon: GraduationCap },
   { key: 'sessions', label: 'Sesi Kursus', icon: CalendarClock },
   { key: 'holidays', label: 'Tanggal Libur', icon: CalendarOff },
+  { key: 'announcements', label: 'Pengumuman', icon: Megaphone },
   { key: 'reports', label: 'Rekap Kehadiran', icon: FileSpreadsheet },
   { key: 'profile', label: 'Profil Kursus', icon: Building2 },
 ];

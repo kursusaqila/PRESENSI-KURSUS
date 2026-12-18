@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Megaphone } from 'lucide-react';
 import { api } from '../services/api.ts';
 import type {
   DashboardData,
@@ -15,11 +15,13 @@ import { StudentAvatar } from '../components/StudentAvatar.tsx';
 interface DashboardPageProps {
   onPendingNotifications: (items: SessionNotification[]) => void;
   hasBlockingModal: boolean;
+  onOpenAnnouncements?: () => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   onPendingNotifications,
   hasBlockingModal,
+  onOpenAnnouncements,
 }) => {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -29,6 +31,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [selectedSessionMode, setSelectedSessionMode] = useState('AUTO');
   const [cameraOpen, setCameraOpen] = useState(false);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+  const [announcementIdx, setAnnouncementIdx] = useState(0);
 
   const fetchDashboard = useCallback(async () => {
     try {
@@ -53,6 +56,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return () => window.clearInterval(pollId);
   }, [fetchDashboard]);
 
+  const activeAnnouncements = dashboard?.activeAnnouncements ?? [];
+  const announcementCount = activeAnnouncements.length;
+
+  useEffect(() => {
+    if (announcementCount <= 1) return;
+    const rotateId = window.setInterval(() => {
+      setAnnouncementIdx((prev) => (prev + 1) % announcementCount);
+    }, 30_000);
+    return () => window.clearInterval(rotateId);
+  }, [announcementCount]);
+
+  const safeAnnouncementIdx =
+    announcementCount > 0 ? announcementIdx % announcementCount : 0;
+  const currentAnnouncement =
+    announcementCount > 0 ? activeAnnouncements[safeAnnouncementIdx] : null;
+
   const handleScan = useCallback(
     async (nis: string) => {
       setScanBusy(true);
@@ -69,6 +88,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         // Immediately update local dashboard counts & list on confirmed BERHASIL_ABSEN
         if (res.ok && res.code === 'BERHASIL_ABSEN' && res.record) {
           const newRec = res.record;
+          const isEducatorScan = res.subjectType === 'educator' || Boolean(res.educator);
           setDashboard((prev) => {
             if (!prev) return prev;
             const alreadyInList = prev.hadirHariIniList.some(
@@ -77,6 +97,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             if (alreadyInList) return prev;
 
             const updatedList = [newRec, ...prev.hadirHariIniList];
+            if (isEducatorScan) {
+              return {
+                ...prev,
+                hadirHariIniList: updatedList,
+              };
+            }
+
             const targetSesiId = res.student?.sesiId ?? newRec.idSesi;
             const updatedSessionStats = prev.sessionStats.map((st) => {
               const wasAbsentHere = st.pesertaBelumHadir.some((a) => a.nis === newRec.nis);
@@ -137,44 +164,133 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       </div>
 
-      {/* 3 Requested KPI Cards */}
-      <section aria-label="Ringkasan Statistik Hari Ini" className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white border border-[#E5DBD5] rounded-xl p-5">
-          <div className="text-xs font-semibold text-[#6B584E] uppercase tracking-wide">
-            TOTAL PESERTA AKTIF
+      {/* Compact Row: 3 Stats aligned under Scanner (lg:col-span-4) + Wide Responsive Announcements aligned under ScanResultPanel (lg:col-span-8) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        <section
+          aria-label="Ringkasan Statistik Hari Ini"
+          className="lg:col-span-4 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-2.5"
+        >
+          <div className="bg-white border border-[#E5DBD5] rounded-xl px-4 py-2.5 flex sm:flex-col lg:flex-row sm:items-start lg:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-[#6B584E] uppercase tracking-wide whitespace-nowrap">
+                Peserta Aktif
+              </div>
+              <div className="text-[11px] text-[#6B584E] truncate">Terdaftar aktif</div>
+            </div>
+            <div className="text-2xl font-bold text-[#62260a] font-mono tabular-nums shrink-0">
+              {loading ? '—' : dashboard?.stats.totalPesertaAktif ?? 0}
+            </div>
           </div>
-          <div className="mt-2 text-3xl font-bold text-[#62260a] font-mono tabular-nums">
-            {loading ? '—' : dashboard?.stats.totalPesertaAktif ?? 0}
-          </div>
-          <div className="mt-1 text-xs text-[#6B584E]">Peserta berstatus aktif</div>
-        </div>
 
-        <div className="bg-white border border-[#E5DBD5] rounded-xl p-5">
-          <div className="text-xs font-semibold text-[#6B584E] uppercase tracking-wide">
-            HADIR HARI INI
+          <div className="bg-white border border-[#E5DBD5] rounded-xl px-4 py-2.5 flex sm:flex-col lg:flex-row sm:items-start lg:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-[#6B584E] uppercase tracking-wide whitespace-nowrap">
+                Hadir Hari Ini
+              </div>
+              <div className="text-[11px] text-[#6B584E] font-mono tabular-nums truncate">
+                {dashboard?.tanggal ?? '—'}
+              </div>
+            </div>
+            <div className="text-2xl font-bold text-[#15803D] font-mono tabular-nums shrink-0">
+              {loading ? '—' : dashboard?.stats.hadirHariIni ?? 0}
+            </div>
           </div>
-          <div className="mt-2 text-3xl font-bold text-[#15803D] font-mono tabular-nums">
-            {loading ? '—' : dashboard?.stats.hadirHariIni ?? 0}
-          </div>
-          <div className="mt-1 text-xs text-[#6B584E]">
-            Tanggal {dashboard?.tanggal ?? '—'}
-          </div>
-        </div>
 
-        <div className="bg-white border border-[#E5DBD5] rounded-xl p-5">
-          <div className="text-xs font-semibold text-[#6B584E] uppercase tracking-wide">
-            SESI KURSUS AKTIF
+          <div className="bg-white border border-[#E5DBD5] rounded-xl px-4 py-2.5 flex sm:flex-col lg:flex-row sm:items-start lg:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-[#6B584E] uppercase tracking-wide whitespace-nowrap">
+                Sesi Kursus Aktif
+              </div>
+              <div className="text-[11px] text-[#6B584E] font-mono tabular-nums truncate">
+                {dashboard?.activeSession
+                  ? `${dashboard.activeSession.jamMulai}–${dashboard.activeSession.jamSelesai} WITA`
+                  : 'Di luar jam sesi'}
+              </div>
+            </div>
+            <div className="text-base font-bold text-[#915032] leading-tight text-left lg:text-right shrink-0">
+              {loading
+                ? '—'
+                : dashboard?.activeSession
+                  ? dashboard.activeSession.namaSesi
+                  : 'Jeda / Tutup'}
+            </div>
           </div>
-          <div className="mt-2 text-3xl font-bold text-[#915032] font-mono tabular-nums">
-            {loading ? '—' : dashboard?.stats.sesiKursusAktif ?? 0}
+        </section>
+
+        <section
+          aria-label="Pengumuman Lembaga"
+          className="lg:col-span-8 bg-white border border-[#E5DBD5] rounded-xl px-5 py-4 flex flex-col justify-between min-h-[168px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#EFE7E2]">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <Megaphone className="w-4 h-4 text-[#62260a] shrink-0" />
+              <span className="text-xs font-bold text-[#62260a] uppercase tracking-wide">
+                Pengumuman
+              </span>
+              {announcementCount > 1 && (
+                <span className="text-xs font-mono text-[#6B584E] tabular-nums">
+                  {safeAnnouncementIdx + 1} / {announcementCount}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {announcementCount > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAnnouncementIdx(
+                        (prev) => (prev - 1 + announcementCount) % announcementCount,
+                      )
+                    }
+                    aria-label="Pengumuman sebelumnya"
+                    className="p-1 rounded border border-[#E5DBD5] text-[#62260a] hover:bg-[#FAF5F2] cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAnnouncementIdx((prev) => (prev + 1) % announcementCount)
+                    }
+                    aria-label="Pengumuman berikutnya"
+                    className="p-1 rounded border border-[#E5DBD5] text-[#62260a] hover:bg-[#FAF5F2] cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+              {onOpenAnnouncements && (
+                <button
+                  type="button"
+                  onClick={onOpenAnnouncements}
+                  className="ml-1 px-2.5 py-1 rounded border border-[#D8CAC2] text-xs font-semibold text-[#62260a] hover:bg-[#FAF5F2] whitespace-nowrap cursor-pointer"
+                >
+                  Kelola
+                </button>
+              )}
+            </div>
           </div>
-          <div className="mt-1 text-xs text-[#6B584E]">
-            {dashboard?.activeSession
-              ? `Berlangsung: ${dashboard.activeSession.namaSesi}`
-              : 'Di luar jam sesi atau jeda'}
-          </div>
-        </div>
-      </section>
+
+          {loading ? (
+            <div className="py-4 text-xs text-[#6B584E]">Memuat pengumuman...</div>
+          ) : currentAnnouncement ? (
+            <div className="pt-3 flex-1 flex flex-col justify-center space-y-1.5" key={currentAnnouncement.id}>
+              <div className="text-sm sm:text-base font-bold text-[#1F1612] break-words">
+                {currentAnnouncement.judul}
+              </div>
+              <p className="text-xs sm:text-sm text-[#4A3B34] leading-relaxed whitespace-pre-line break-words min-h-[3.75rem]">
+                {currentAnnouncement.isi}
+              </p>
+            </div>
+          ) : (
+            <div className="py-4 text-xs sm:text-sm text-[#6B584E]">
+              Belum ada pengumuman aktif. Tambahkan informasi baru melalui menu Pengumuman.
+            </div>
+          )}
+        </section>
+      </div>
 
       {/* Two-Column Attendance Lists: Today Present & Per-Session Breakdown */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -197,7 +313,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <div className="p-6 text-sm text-[#6B584E]">Memuat data kehadiran hari ini...</div>
           ) : (dashboard?.hadirHariIniList.length ?? 0) === 0 ? (
             <div className="p-8 text-center text-sm text-[#6B584E]">
-              Belum ada peserta yang melakukan presensi hari ini.
+              Belum ada peserta atau pendidik yang melakukan presensi hari ini.
             </div>
           ) : (
             <div className="divide-y divide-[#EFE7E2] max-h-[460px] overflow-y-auto">
@@ -216,8 +332,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <div className="text-sm font-semibold text-[#1F1612] truncate">
                         {rec.namaLengkap}
                       </div>
-                      <div className="text-xs text-[#6B584E] flex items-center gap-2">
+                      <div className="text-xs text-[#6B584E] flex items-center gap-1.5 flex-wrap">
                         <span className="font-mono tabular-nums">{rec.nis}</span>
+                        {rec.subjectType === 'educator' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-[#915032]">
+                              {rec.jabatan || 'Pendidik'}
+                            </span>
+                          </>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span>{rec.namaSesi}</span>
                       </div>

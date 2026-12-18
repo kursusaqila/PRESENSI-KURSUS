@@ -78,19 +78,22 @@ export const ScanResultPanel: React.FC<ScanResultPanelProps> = ({ result, proces
           };
 
   const StatusIcon = tone.Icon;
+  const personPhoto = result.student?.fotoUrl ?? result.educator?.fotoUrl;
+  const personName = result.student?.namaLengkap ?? result.educator?.namaLengkap;
+  const hasPerson = Boolean(result.student || result.educator);
 
   return (
     <section
-      key={`${result.code}-${result.record?.idAbsensi ?? result.student?.nis ?? result.message}`}
-      aria-label="Hasil Scan Peserta"
+      key={`${result.code}-${result.record?.idAbsensi ?? result.student?.nis ?? result.educator?.kodePendidik ?? result.message}`}
+      aria-label="Hasil Scan Presensi"
       aria-live="polite"
       className={`animate-scan-in h-full bg-white border-2 ${tone.border} rounded-xl p-4 sm:p-5 flex items-center`}
     >
       <div className="w-full flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-5">
-        {result.student ? (
+        {hasPerson && personName ? (
           <StudentAvatar
-            src={result.student.fotoUrl}
-            name={result.student.namaLengkap}
+            src={personPhoto}
+            name={personName}
             sizeClass="w-24 h-24 sm:w-28 sm:h-28"
             roundedClass="rounded-xl"
             priority={true}
@@ -115,7 +118,9 @@ export const ScanResultPanel: React.FC<ScanResultPanelProps> = ({ result, proces
                 SELAMAT DATANG
               </div>
               <div className="text-xs sm:text-sm font-semibold text-[#915032]">
-                SELAMAT BERLATIH DI LKP AQILA SA-IJAAN
+                {result.educator
+                  ? 'SELAMAT BERTUGAS DI LKP AQILA SA-IJAAN'
+                  : 'SELAMAT BERLATIH DI LKP AQILA SA-IJAAN'}
               </div>
             </div>
           )}
@@ -147,13 +152,41 @@ export const ScanResultPanel: React.FC<ScanResultPanelProps> = ({ result, proces
                 </div>
               </div>
             </div>
+          ) : result.educator ? (
+            <div className="mt-3 pt-3 border-t border-[#E5DBD5] grid grid-cols-2 xl:grid-cols-4 gap-3 text-left">
+              <div>
+                <div className="text-xs text-[#6B584E]">Nama Pendidik</div>
+                <div className="text-base font-bold text-[#1F1612] truncate">
+                  {result.educator.namaLengkap}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-[#6B584E]">Kode · Jabatan</div>
+                <div className="text-sm font-mono font-semibold text-[#62260a] tabular-nums truncate">
+                  {result.educator.kodePendidik}
+                </div>
+                <div className="text-xs text-[#6B584E] truncate">{result.educator.jabatan}</div>
+              </div>
+              <div>
+                <div className="text-xs text-[#6B584E]">Sesi Mengajar</div>
+                <div className="text-base font-semibold text-[#1F1612]">
+                  {result.session?.namaSesi ?? result.educator.sesiIds[0] ?? '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs text-[#6B584E]">Jam Masuk</div>
+                <div className="text-base font-mono font-semibold text-[#1F1612] tabular-nums">
+                  {result.record ? `${result.record.waktuScan} WITA` : '—'}
+                </div>
+              </div>
+            </div>
           ) : (
             result.subMessage && (
               <p className="mt-3 text-sm text-[#6B584E]">{result.subMessage}</p>
             )
           )}
 
-          {!isSuccess && result.student && result.subMessage && (
+          {!isSuccess && hasPerson && result.subMessage && (
             <p className="mt-3 text-sm text-[#6B584E]">{result.subMessage}</p>
           )}
         </div>

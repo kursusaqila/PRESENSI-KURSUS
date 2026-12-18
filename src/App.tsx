@@ -13,11 +13,17 @@ const ManualAttendancePage = lazy(() =>
 const StudentsPage = lazy(() =>
   import('./pages/StudentsPage.tsx').then((m) => ({ default: m.StudentsPage })),
 );
+const EducatorsPage = lazy(() =>
+  import('./pages/EducatorsPage.tsx').then((m) => ({ default: m.EducatorsPage })),
+);
 const SessionsPage = lazy(() =>
   import('./pages/SessionsPage.tsx').then((m) => ({ default: m.SessionsPage })),
 );
 const HolidaysPage = lazy(() =>
   import('./pages/HolidaysPage.tsx').then((m) => ({ default: m.HolidaysPage })),
+);
+const AnnouncementsPage = lazy(() =>
+  import('./pages/AnnouncementsPage.tsx').then((m) => ({ default: m.AnnouncementsPage })),
 );
 const ReportsPage = lazy(() =>
   import('./pages/ReportsPage.tsx').then((m) => ({ default: m.ReportsPage })),
@@ -30,8 +36,10 @@ const PAGE_TITLES: Record<NavKey, string> = {
   dashboard: 'Dashboard Presensi',
   manual: 'Presensi Manual',
   students: 'Peserta Didik',
+  educators: 'Tim Pendidik',
   sessions: 'Sesi Kursus',
   holidays: 'Tanggal Libur',
+  announcements: 'Pengumuman',
   reports: 'Rekap Kehadiran',
   profile: 'Profil Kursus',
 };
@@ -103,6 +111,7 @@ export default function App() {
             <DashboardPage
               onPendingNotifications={setPendingNotifications}
               hasBlockingModal={Boolean(activeNotif)}
+              onOpenAnnouncements={() => setActiveNav('announcements')}
             />
           )}
 
@@ -116,8 +125,10 @@ export default function App() {
             >
               {activeNav === 'manual' && <ManualAttendancePage />}
               {activeNav === 'students' && <StudentsPage logoUrl={logoUrl} />}
+              {activeNav === 'educators' && <EducatorsPage profile={profile} />}
               {activeNav === 'sessions' && <SessionsPage />}
               {activeNav === 'holidays' && <HolidaysPage />}
+              {activeNav === 'announcements' && <AnnouncementsPage />}
               {activeNav === 'reports' && (
                 <ReportsPage
                   profile={profile}

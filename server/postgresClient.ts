@@ -1,8 +1,11 @@
 import { Pool } from 'pg';
 import type {
+  Announcement,
   AttendanceRecord,
   AttendanceStatus,
   CourseProfile,
+  Educator,
+  EducatorAttendanceRecord,
   Holiday,
   Session,
   SessionNotification,
@@ -147,6 +150,49 @@ class PostgresDatabaseClient {
           data_base64 TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS aqila_announcements (
+          id TEXT PRIMARY KEY,
+          judul TEXT NOT NULL,
+          isi TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'Aktif',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS aqila_educators (
+          id TEXT PRIMARY KEY,
+          kode_pendidik TEXT UNIQUE NOT NULL,
+          nama_lengkap TEXT NOT NULL,
+          jabatan TEXT NOT NULL,
+          sesi_ids TEXT NOT NULL DEFAULT '[]',
+          nomor_hp TEXT NOT NULL DEFAULT '',
+          foto_url TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'Aktif',
+          tanggal_bergabung TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS aqila_educator_attendance (
+          id_absensi TEXT PRIMARY KEY,
+          tanggal TEXT NOT NULL,
+          educator_id TEXT NOT NULL,
+          kode_pendidik TEXT NOT NULL,
+          nama_lengkap TEXT NOT NULL,
+          jabatan TEXT NOT NULL,
+          id_sesi TEXT NOT NULL,
+          nama_sesi TEXT NOT NULL,
+          jam_masuk TEXT NOT NULL DEFAULT '',
+          jam_pulang TEXT NOT NULL DEFAULT '',
+          durasi_menit INTEGER NOT NULL DEFAULT 0,
+          status_kehadiran TEXT NOT NULL,
+          keterangan TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_aqila_edu_att_tanggal ON aqila_educator_attendance (tanggal);
+        CREATE INDEX IF NOT EXISTS idx_aqila_edu_att_educator ON aqila_educator_attendance (educator_id);
       `);
       this.schemaReady = true;
     })();
@@ -166,10 +212,24 @@ class PostgresDatabaseClient {
     profile: CourseProfile | null;
     notifications: SessionNotification[];
     admins: StoredAdmin[];
+    announcements: Announcement[];
+    educators: Educator[];
+    educatorAttendance: EducatorAttendanceRecord[];
   }> {
     await this.ensureSchema();
     const pool = this.getPool();
-    const [studRes, sessRes, attRes, holRes, profRes, notifRes, adminRes] = await Promise.all([
+    const [
+      studRes,
+      sessRes,
+      attRes,
+      holRes,
+      profRes,
+      notifRes,
+      adminRes,
+      annRes,
+      eduRes,
+      eduAttRes,
+    ] = await Promise.all([
       pool.query(
         'SELECT id, nis, nama_lengkap, sesi_id, kuota_kehadiran, nomor_hp, foto_url, status, tanggal_daftar, updated_at FROM aqila_students ORDER BY tanggal_daftar ASC, nis ASC',
       ),
@@ -190,6 +250,15 @@ class PostgresDatabaseClient {
       ),
       pool.query(
         'SELECT id_admin, username, password_hash, nama_admin, role, status FROM aqila_admins',
+      ),
+      pool.query(
+        'SELECT id, judul, isi, status, created_at, updated_at FROM aqila_announcements ORDER BY updated_at DESC',
+      ),
+      pool.query(
+        'SELECT id, kode_pendidik, nama_lengkap, jabatan, sesi_ids, nomor_hp, foto_url, status, tanggal_bergabung, updated_at FROM aqila_educators ORDER BY kode_pendidik ASC',
+      ),
+      pool.query(
+        'SELECT id_absensi, tanggal, educator_id, kode_pendidik, nama_lengkap, jabatan, id_sesi, nama_sesi, jam_masuk, jam_pulang, durasi_menit, status_kehadiran, keterangan, created_at, updated_at FROM aqila_educator_attendance ORDER BY tanggal DESC, jam_masuk DESC',
       ),
     ]);
 
@@ -269,7 +338,67 @@ class PostgresDatabaseClient {
       status: String(r.status),
     }));
 
-    return { students, sessions, attendance, holidays, profile, notifications, admins };
+    const announcements: Announcement[] = annRes.rows.map((r) => ({
+      id: String(r.id),
+      judul: String(r.judul ?? ''),
+      isi: String(r.isi ?? ''),
+      status: r.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+      createdAt: String(r.created_at ?? ''),
+      updatedAt: String(r.updated_at ?? ''),
+    }));
+
+    const educators: Educator[] = eduRes.rows.map((r) => {
+      let sesiIds: string[] = [];
+      try {
+        const parsed = JSON.parse(String(r.sesi_ids ?? '[]'));
+        if (Array.isArray(parsed)) sesiIds = parsed.map((x) => String(x));
+      } catch {
+        sesiIds = [];
+      }
+      return {
+        id: String(r.id),
+        kodePendidik: String(r.kode_pendidik),
+        namaLengkap: String(r.nama_lengkap),
+        jabatan: String(r.jabatan ?? ''),
+        sesiIds,
+        nomorHp: String(r.nomor_hp ?? ''),
+        fotoUrl: String(r.foto_url ?? ''),
+        status: r.status === 'Tidak Aktif' ? 'Tidak Aktif' : 'Aktif',
+        tanggalBergabung: String(r.tanggal_bergabung ?? ''),
+        updatedAt: String(r.updated_at ?? ''),
+      };
+    });
+
+    const educatorAttendance: EducatorAttendanceRecord[] = eduAttRes.rows.map((r) => ({
+      idAbsensi: String(r.id_absensi),
+      tanggal: String(r.tanggal),
+      educatorId: String(r.educator_id),
+      kodePendidik: String(r.kode_pendidik),
+      namaLengkap: String(r.nama_lengkap),
+      jabatan: String(r.jabatan ?? ''),
+      idSesi: String(r.id_sesi),
+      namaSesi: String(r.nama_sesi),
+      jamMasuk: String(r.jam_masuk ?? ''),
+      jamPulang: String(r.jam_pulang ?? ''),
+      durasiMenit: Number(r.durasi_menit) || 0,
+      statusKehadiran: (r.status_kehadiran as AttendanceStatus) || 'Hadir',
+      keterangan: String(r.keterangan ?? ''),
+      createdAt: String(r.created_at ?? ''),
+      updatedAt: String(r.updated_at ?? ''),
+    }));
+
+    return {
+      students,
+      sessions,
+      attendance,
+      holidays,
+      profile,
+      notifications,
+      admins,
+      announcements,
+      educators,
+      educatorAttendance,
+    };
   }
 
   async upsertStudent(s: Student): Promise<void> {
@@ -492,6 +621,117 @@ class PostgresDatabaseClient {
       mimeType: String(row.mime_type),
       dataBase64: String(row.data_base64),
     };
+  }
+
+  async upsertAnnouncement(a: Announcement): Promise<void> {
+    await this.ensureSchema();
+    await this.getPool().query(
+      `INSERT INTO aqila_announcements (id, judul, isi, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (id) DO UPDATE SET
+         judul = EXCLUDED.judul,
+         isi = EXCLUDED.isi,
+         status = EXCLUDED.status,
+         updated_at = EXCLUDED.updated_at`,
+      [a.id, a.judul, a.isi, a.status, a.createdAt, a.updatedAt],
+    );
+  }
+
+  async deleteAnnouncement(id: string): Promise<void> {
+    await this.ensureSchema();
+    await this.getPool().query('DELETE FROM aqila_announcements WHERE id = $1', [id]);
+  }
+
+  async upsertEducator(e: Educator): Promise<void> {
+    await this.ensureSchema();
+    await this.getPool().query(
+      `INSERT INTO aqila_educators (id, kode_pendidik, nama_lengkap, jabatan, sesi_ids, nomor_hp, foto_url, status, tanggal_bergabung, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       ON CONFLICT (id) DO UPDATE SET
+         kode_pendidik = EXCLUDED.kode_pendidik,
+         nama_lengkap = EXCLUDED.nama_lengkap,
+         jabatan = EXCLUDED.jabatan,
+         sesi_ids = EXCLUDED.sesi_ids,
+         nomor_hp = EXCLUDED.nomor_hp,
+         foto_url = EXCLUDED.foto_url,
+         status = EXCLUDED.status,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        e.id,
+        e.kodePendidik,
+        e.namaLengkap,
+        e.jabatan,
+        JSON.stringify(e.sesiIds),
+        e.nomorHp,
+        e.fotoUrl,
+        e.status,
+        e.tanggalBergabung,
+        e.updatedAt,
+      ],
+    );
+  }
+
+  async deleteEducator(id: string, photoId?: string | null): Promise<void> {
+    await this.ensureSchema();
+    const client = await this.getPool().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM aqila_educator_attendance WHERE educator_id = $1', [id]);
+      await client.query('DELETE FROM aqila_educators WHERE id = $1', [id]);
+      if (photoId) {
+        await client.query('DELETE FROM aqila_photos WHERE id = $1', [photoId]);
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async upsertEducatorAttendance(r: EducatorAttendanceRecord): Promise<void> {
+    await this.ensureSchema();
+    await this.getPool().query(
+      `INSERT INTO aqila_educator_attendance (id_absensi, tanggal, educator_id, kode_pendidik, nama_lengkap, jabatan, id_sesi, nama_sesi, jam_masuk, jam_pulang, durasi_menit, status_kehadiran, keterangan, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+       ON CONFLICT (id_absensi) DO UPDATE SET
+         kode_pendidik = EXCLUDED.kode_pendidik,
+         nama_lengkap = EXCLUDED.nama_lengkap,
+         jabatan = EXCLUDED.jabatan,
+         id_sesi = EXCLUDED.id_sesi,
+         nama_sesi = EXCLUDED.nama_sesi,
+         jam_masuk = EXCLUDED.jam_masuk,
+         jam_pulang = EXCLUDED.jam_pulang,
+         durasi_menit = EXCLUDED.durasi_menit,
+         status_kehadiran = EXCLUDED.status_kehadiran,
+         keterangan = EXCLUDED.keterangan,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        r.idAbsensi,
+        r.tanggal,
+        r.educatorId,
+        r.kodePendidik,
+        r.namaLengkap,
+        r.jabatan,
+        r.idSesi,
+        r.namaSesi,
+        r.jamMasuk,
+        r.jamPulang,
+        r.durasiMenit,
+        r.statusKehadiran,
+        r.keterangan,
+        r.createdAt,
+        r.updatedAt,
+      ],
+    );
+  }
+
+  async deleteEducatorAttendance(idAbsensi: string): Promise<void> {
+    await this.ensureSchema();
+    await this.getPool().query('DELETE FROM aqila_educator_attendance WHERE id_absensi = $1', [
+      idAbsensi,
+    ]);
   }
 }
 

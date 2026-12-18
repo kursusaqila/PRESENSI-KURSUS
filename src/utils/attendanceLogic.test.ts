@@ -1,15 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { AttendanceRecord, Holiday, Session, Student } from '../types/index.ts';
+import type {
+  AttendanceRecord,
+  Educator,
+  EducatorAttendanceRecord,
+  Holiday,
+  Session,
+  Student,
+} from '../types/index.ts';
 import {
   buildAttendanceLookupKey,
   buildDailyReport,
+  buildEducatorReport,
   buildMonthlyReport,
   buildWeeklyReport,
+  computeDurationMinutes,
   computeSessionStats,
   countEffectiveCourseDays,
   findActiveSessionAtTime,
   findEndedSessionsToNotify,
+  formatDurationLabel,
   isCourseWeekday,
   isValidNis,
   normalizeNisInput,
@@ -271,4 +281,79 @@ test('builds daily, weekly (5-day Mon-Fri), and monthly reports with holidays an
   assert.equal(auliaMonthly?.jumlahIzin, 1);
   assert.equal(auliaMonthly?.jumlahTanpaKeterangan, 5);
   assert.equal(auliaMonthly?.kuotaKehadiran, 70);
+});
+
+test('computes educator session duration and builds per-session educator report', () => {
+  assert.equal(computeDurationMinutes('08:00:00', '10:15:00'), 135);
+  assert.equal(computeDurationMinutes('10:00', '12:00'), 120);
+  assert.equal(computeDurationMinutes('12:00', '10:00'), 0);
+  assert.equal(formatDurationLabel(135), '2j 15m');
+  assert.equal(formatDurationLabel(120), '2 jam');
+  assert.equal(formatDurationLabel(45), '45 mnt');
+  assert.equal(formatDurationLabel(0), '—');
+
+  const educators: Educator[] = [
+    {
+      id: 'EDU-1',
+      kodePendidik: 'PND-001',
+      namaLengkap: 'Siti Rahmah, S.Pd',
+      jabatan: 'Instruktur Utama',
+      sesiIds: ['SESI-1', 'SESI-2'],
+      nomorHp: '0812',
+      fotoUrl: '',
+      status: 'Aktif',
+      tanggalBergabung: '2026-01-01',
+      updatedAt: '',
+    },
+  ];
+  const eduRecords: EducatorAttendanceRecord[] = [
+    {
+      idAbsensi: 'EA-1',
+      tanggal: '2026-12-08',
+      educatorId: 'EDU-1',
+      kodePendidik: 'PND-001',
+      namaLengkap: 'Siti Rahmah, S.Pd',
+      jabatan: 'Instruktur Utama',
+      idSesi: 'SESI-1',
+      namaSesi: 'Sesi 1',
+      jamMasuk: '07:55:00',
+      jamPulang: '10:05:00',
+      durasiMenit: 130,
+      statusKehadiran: 'Hadir',
+      keterangan: '',
+      createdAt: '',
+      updatedAt: '',
+    },
+    {
+      idAbsensi: 'EA-2',
+      tanggal: '2026-12-08',
+      educatorId: 'EDU-1',
+      kodePendidik: 'PND-001',
+      namaLengkap: 'Siti Rahmah, S.Pd',
+      jabatan: 'Instruktur Utama',
+      idSesi: 'SESI-2',
+      namaSesi: 'Sesi 2',
+      jamMasuk: '',
+      jamPulang: '',
+      durasiMenit: 0,
+      statusKehadiran: 'Izin',
+      keterangan: 'Rapat dinas',
+      createdAt: '',
+      updatedAt: '',
+    },
+  ];
+
+  const report = buildEducatorReport(
+    educators,
+    SAMPLE_SESSIONS,
+    eduRecords,
+    '2026-12-01',
+    '2026-12-31',
+  );
+  assert.equal(report.summaryRows.length, 1);
+  assert.equal(report.summaryRows[0].totalHadir, 1);
+  assert.equal(report.summaryRows[0].totalIzin, 1);
+  assert.equal(report.summaryRows[0].totalMenitMengajar, 130);
+  assert.equal(report.summaryRows[0].persentaseKehadiran, 50);
+  assert.equal(report.detailRows.length, 2);
 });

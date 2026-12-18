@@ -3,10 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type {
+  Announcement,
+  AnnouncementStatus,
   AttendanceRecord,
   AttendanceStatus,
   CourseProfile,
   DashboardData,
+  Educator,
+  EducatorAttendanceRecord,
+  EducatorStatus,
   Holiday,
   PaginatedStudentsResponse,
   ScanResponse,
@@ -16,6 +21,8 @@ import type {
 } from '../src/types/index.ts';
 import {
   buildAttendanceLookupKey,
+  buildEducatorReport,
+  computeDurationMinutes,
   computeSessionStats,
   findActiveSessionAtTime,
   findEndedSessionsToNotify,
@@ -62,6 +69,9 @@ class AttendanceDataStore {
   private profile: CourseProfile = createInitialSeedData().profile;
   private notifications: SessionNotification[] = [];
   private admins: StoredAdmin[] = [];
+  private announcements: Announcement[] = [];
+  private educators: Educator[] = [];
+  private educatorAttendance: EducatorAttendanceRecord[] = [];
 
   // O(1) Lookup Indexes for ultra-fast barcode scanning
   private studentsByNis = new Map<string, Student>();
@@ -69,6 +79,8 @@ class AttendanceDataStore {
   private sessionsById = new Map<string, Session>();
   private attendanceKeySet = new Set<string>();
   private totalCountByNis = new Map<string, number>();
+  private educatorsById = new Map<string, Educator>();
+  private educatorsByCode = new Map<string, Educator>();
 
   // Concurrency locks and idempotency guard
   private scanLocks = new Map<string, Promise<unknown>>();
@@ -117,7 +129,15 @@ class AttendanceDataStore {
       this.studentsById.set(enriched.id, enriched);
     }
 
-    this.students = Array.from(this.studentsById.values());
+    this.educatorsById.clear();
+    this.educatorsByCode.clear();
+    for (const ed of this.educators) {
+      const code = ed.kodePendidik.trim().toUpperCase();
+      const normalized: Educator = { ...ed, kodePendidik: code };
+      this.educatorsById.set(normalized.id, normalized);
+      this.educatorsByCode.set(code, normalized);
+    }
+    this.educators = Array.from(this.educatorsById.values());
   }
 
   private saveLocalFile(): void {
@@ -134,6 +154,9 @@ class AttendanceDataStore {
         profile: this.profile,
         notifications: this.notifications,
         admins: this.admins,
+        announcements: this.announcements,
+        educators: this.educators,
+        educatorAttendance: this.educatorAttendance,
       };
       fs.writeFileSync(getLocalDbPath(), JSON.stringify(snapshot, null, 2), 'utf8');
     } catch {
@@ -152,6 +175,9 @@ class AttendanceDataStore {
       this.profile = seed.profile;
       this.notifications = seed.notifications;
       this.admins = seed.admins;
+      this.announcements = seed.announcements;
+      this.educators = seed.educators;
+      this.educatorAttendance = seed.educatorAttendance;
       this.rebuildIndexes();
       this.saveLocalFile();
       return;
@@ -166,6 +192,9 @@ class AttendanceDataStore {
     this.profile = parsed.profile ?? seed.profile;
     this.notifications = parsed.notifications ?? [];
     this.admins = parsed.admins ?? [];
+    this.announcements = parsed.announcements ?? seed.announcements;
+    this.educators = parsed.educators ?? seed.educators;
+    this.educatorAttendance = parsed.educatorAttendance ?? seed.educatorAttendance;
     this.rebuildIndexes();
   }
 
@@ -179,9 +208,22 @@ class AttendanceDataStore {
       'NOTIFIKASI!A2:F',
       'ADMIN!A2:F',
       'LIBUR!A2:D',
+      'PENGUMUMAN!A2:F',
+      'PENDIDIK!A2:J',
+      'ABSENSI_PENDIDIK!A2:O',
     ];
-    const [pesertaRows, sesiRows, kehadiranRows, profilRows, notifRows, adminRows, liburRows] =
-      await sheetsClient.batchGet(ranges);
+    const [
+      pesertaRows,
+      sesiRows,
+      kehadiranRows,
+      profilRows,
+      notifRows,
+      adminRows,
+      liburRows,
+      pengumumanRows,
+      pendidikRows,
+      absensiPendidikRows,
+    ] = await sheetsClient.batchGet(ranges);
 
     const seed = createInitialSeedData();
 
@@ -314,6 +356,71 @@ class AttendanceDataStore {
         status: String(r[5] ?? 'Aktif'),
       }));
 
+    this.announcements = (pengumumanRows ?? [])
+      .filter((r) => r[0] && r[1])
+      .map((r) => ({
+        id: String(r[0] ?? ''),
+        judul: String(r[1] ?? ''),
+        isi: String(r[2] ?? ''),
+        status: r[3] === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+        createdAt: String(r[4] ?? ''),
+        updatedAt: String(r[5] ?? ''),
+      }));
+
+    this.educators = (pendidikRows ?? [])
+      .filter((r) => r[0] && r[1])
+      .map((r) => {
+        let sesiIds: string[] = [];
+        try {
+          const parsed = JSON.parse(String(r[4] ?? '[]'));
+          if (Array.isArray(parsed)) sesiIds = parsed.map((x) => String(x));
+        } catch {
+          sesiIds = String(r[4] ?? '')
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean);
+        }
+        return {
+          id: String(r[0] ?? ''),
+          kodePendidik: String(r[1] ?? '').trim().toUpperCase(),
+          namaLengkap: String(r[2] ?? ''),
+          jabatan: String(r[3] ?? ''),
+          sesiIds,
+          nomorHp: String(r[5] ?? ''),
+          fotoUrl: String(r[6] ?? ''),
+          status: r[7] === 'Tidak Aktif' ? 'Tidak Aktif' : 'Aktif',
+          tanggalBergabung: String(r[8] ?? ''),
+          updatedAt: String(r[9] ?? ''),
+        };
+      });
+
+    this.educatorAttendance = (absensiPendidikRows ?? [])
+      .filter((r) => r[0] && r[2])
+      .map((r) => {
+        const rawStatus = String(r[11] ?? 'Hadir');
+        const statusKehadiran: AttendanceStatus =
+          rawStatus === 'Sakit' || rawStatus === 'Izin' || rawStatus === 'Tanpa Keterangan'
+            ? rawStatus
+            : 'Hadir';
+        return {
+          idAbsensi: String(r[0] ?? ''),
+          tanggal: String(r[1] ?? ''),
+          educatorId: String(r[2] ?? ''),
+          kodePendidik: String(r[3] ?? ''),
+          namaLengkap: String(r[4] ?? ''),
+          jabatan: String(r[5] ?? ''),
+          idSesi: String(r[6] ?? ''),
+          namaSesi: String(r[7] ?? ''),
+          jamMasuk: String(r[8] ?? ''),
+          jamPulang: String(r[9] ?? ''),
+          durasiMenit: Number(r[10] ?? 0) || 0,
+          statusKehadiran,
+          keterangan: String(r[12] ?? ''),
+          createdAt: String(r[13] ?? ''),
+          updatedAt: String(r[14] ?? ''),
+        };
+      });
+
     this.sheetsVerified = true;
     this.lastSheetsError = null;
     this.rebuildIndexes();
@@ -327,6 +434,9 @@ class AttendanceDataStore {
     let students = data.students;
     let attendance = data.attendance;
     let profile = data.profile;
+    let announcements = data.announcements;
+    let educators = data.educators;
+    let educatorAttendance = data.educatorAttendance;
 
     if (sessions.length === 0) {
       await Promise.all(seed.sessions.map((s) => postgresClient.upsertSession(s)));
@@ -346,6 +456,23 @@ class AttendanceDataStore {
           attendance = seed.attendance;
         }
       }
+
+      if (announcements.length === 0) {
+        await Promise.all(seed.announcements.map((a) => postgresClient.upsertAnnouncement(a)));
+        announcements = seed.announcements;
+      }
+
+      if (educators.length === 0) {
+        await Promise.all(seed.educators.map((ed) => postgresClient.upsertEducator(ed)));
+        educators = seed.educators;
+
+        if (educatorAttendance.length === 0) {
+          await Promise.all(
+            seed.educatorAttendance.map((rec) => postgresClient.upsertEducatorAttendance(rec)),
+          );
+          educatorAttendance = seed.educatorAttendance;
+        }
+      }
     } else if (!profile) {
       await postgresClient.upsertProfile(seed.profile);
       profile = seed.profile;
@@ -358,6 +485,9 @@ class AttendanceDataStore {
     this.profile = profile ?? seed.profile;
     this.notifications = data.notifications;
     this.admins = data.admins;
+    this.announcements = announcements;
+    this.educators = educators;
+    this.educatorAttendance = educatorAttendance;
 
     this.postgresVerified = true;
     this.lastPostgresError = null;
@@ -429,15 +559,18 @@ class AttendanceDataStore {
     sessionIdOverride?: string;
   }): Promise<{ statusHttp: number; body: ScanResponse }> {
     const tStart = performance.now();
-    const normalizedNis = normalizeNisInput(params.nis);
+    const normalizedInput = normalizeNisInput(params.nis);
+    const upperCode = normalizedInput.toUpperCase();
+    const isNisFormat = isValidNis(normalizedInput);
+    const isEducatorCodeCandidate = /^[A-Z0-9][A-Z0-9-]{1,23}$/.test(upperCode);
 
-    if (!isValidNis(normalizedNis)) {
+    if (!isNisFormat && !isEducatorCodeCandidate) {
       return {
         statusHttp: 400,
         body: {
           ok: false,
           code: 'FORMAT_TIDAK_VALID',
-          message: 'FORMAT NIS TIDAK VALID. GUNAKAN FORMAT XXXX.XX.XXX',
+          message: 'FORMAT KODE TIDAK VALID. GUNAKAN NIS (XXXX.XX.XXX) ATAU KODE PENDIDIK.',
           latencyMs: Math.round(performance.now() - tStart),
         },
       };
@@ -466,7 +599,8 @@ class AttendanceDataStore {
       };
     }
 
-    return this.withNisLock(normalizedNis, async () => {
+    const lockKey = isNisFormat ? normalizedInput : upperCode;
+    return this.withNisLock(lockKey, async () => {
       if (idemKey) {
         const existing = this.idempotencyCache.get(idemKey);
         if (existing && existing.expiresAt > Date.now()) {
@@ -474,16 +608,191 @@ class AttendanceDataStore {
         }
       }
 
-      // O(1) lookup via NIS index map
-      const student = this.studentsByNis.get(normalizedNis);
+      // Check student first if valid NIS format, otherwise check educator code
+      const student = isNisFormat ? this.studentsByNis.get(normalizedInput) : undefined;
+      const educator = !student ? this.educatorsByCode.get(upperCode) : undefined;
+
+      if (educator) {
+        const now = getWitaNowParts();
+        const eduPayload = {
+          id: educator.id,
+          kodePendidik: educator.kodePendidik,
+          namaLengkap: educator.namaLengkap,
+          jabatan: educator.jabatan,
+          sesiIds: educator.sesiIds,
+          fotoUrl: educator.fotoUrl,
+        };
+
+        if (educator.status !== 'Aktif') {
+          return {
+            statusHttp: 403,
+            body: {
+              ok: false,
+              code: 'PESERTA_NONAKTIF',
+              message: 'PENDIDIK BERSTATUS TIDAK AKTIF.',
+              subMessage: 'Hubungi administrator untuk mengaktifkan kembali status pendidik.',
+              subjectType: 'educator',
+              educator: eduPayload,
+              latencyMs: Math.round(performance.now() - tStart),
+            },
+          };
+        }
+
+        const override = params.sessionIdOverride?.trim();
+        let targetSession: Session | null = null;
+        if (override && override !== 'AUTO') {
+          targetSession = this.sessionsById.get(override) ?? null;
+        } else {
+          const activeNow = findActiveSessionAtTime(this.sessions, now.hhmm, 15);
+          if (
+            activeNow &&
+            (educator.sesiIds.length === 0 || educator.sesiIds.includes(activeNow.idSesi))
+          ) {
+            targetSession = activeNow;
+          } else {
+            const assignedSessions = educator.sesiIds
+              .map((sid) => this.sessionsById.get(sid))
+              .filter((s): s is Session => s !== undefined);
+            targetSession =
+              assignedSessions.find((s) => s.status === 'Aktif') ??
+              assignedSessions[0] ??
+              activeNow ??
+              this.sessions.find((s) => s.status === 'Aktif') ??
+              null;
+          }
+        }
+
+        if (!targetSession) {
+          return {
+            statusHttp: 409,
+            body: {
+              ok: false,
+              code: 'SESI_TIDAK_SESUAI',
+              message: 'BELUM ADA SESI KURSUS AKTIF.',
+              subMessage: 'Tambahkan atau aktifkan minimal satu sesi kursus terlebih dahulu.',
+              subjectType: 'educator',
+              educator: eduPayload,
+              latencyMs: Math.round(performance.now() - tStart),
+            },
+          };
+        }
+
+        const toDashboardEduRecord = (rec: EducatorAttendanceRecord): AttendanceRecord => ({
+          idAbsensi: rec.idAbsensi,
+          tanggal: rec.tanggal,
+          waktuScan: rec.jamMasuk,
+          nis: educator.kodePendidik,
+          namaLengkap: educator.namaLengkap,
+          idSesi: rec.idSesi,
+          namaSesi: rec.namaSesi,
+          statusKehadiran: 'Hadir',
+          keterangan: rec.keterangan,
+          createdAt: rec.createdAt,
+          fotoUrl: educator.fotoUrl,
+          subjectType: 'educator',
+          jabatan: educator.jabatan,
+        });
+
+        // Dashboard scan is strictly Check-In ONLY; Jam Pulang is recorded manually in Tim Pendidik
+        const openShift = [...this.educatorAttendance]
+          .reverse()
+          .find(
+            (r) =>
+              r.tanggal === now.tanggal &&
+              r.educatorId === educator.id &&
+              r.idSesi === targetSession.idSesi &&
+              r.statusKehadiran === 'Hadir' &&
+              Boolean(r.jamMasuk) &&
+              !r.jamPulang,
+          );
+
+        if (openShift) {
+          return {
+            statusHttp: 200,
+            body: {
+              ok: false,
+              code: 'SUDAH_ABSEN',
+              message: 'PENDIDIK SUDAH SCAN MASUK.',
+              subMessage: `Jam Masuk tercatat pukul ${openShift.jamMasuk} WITA (${targetSession.namaSesi}). Catat Jam Pulang secara manual di menu Tim Pendidik.`,
+              subjectType: 'educator',
+              educator: eduPayload,
+              session: {
+                idSesi: targetSession.idSesi,
+                namaSesi: targetSession.namaSesi,
+                jamMulai: targetSession.jamMulai,
+                jamSelesai: targetSession.jamSelesai,
+              },
+              record: toDashboardEduRecord(openShift),
+              latencyMs: Math.round(performance.now() - tStart),
+            },
+          };
+        }
+
+        try {
+          const eduRec = await this.checkInOutEducator({
+            action: 'masuk',
+            educatorId: educator.id,
+            idSesi: targetSession.idSesi,
+            tanggal: now.tanggal,
+          });
+          const result: ScanResponse = {
+            ok: true,
+            code: 'BERHASIL_ABSEN',
+            message: 'PRESENSI MASUK PENDIDIK BERHASIL',
+            subMessage: 'SELAMAT DATANG — SELAMAT BERTUGAS DI LKP AQILA SA-IJAAN',
+            subjectType: 'educator',
+            educator: eduPayload,
+            session: {
+              idSesi: targetSession.idSesi,
+              namaSesi: targetSession.namaSesi,
+              jamMulai: targetSession.jamMulai,
+              jamSelesai: targetSession.jamSelesai,
+            },
+            record: toDashboardEduRecord(eduRec),
+            latencyMs: Math.round(performance.now() - tStart),
+          };
+          if (idemKey) {
+            this.idempotencyCache.set(idemKey, {
+              expiresAt: Date.now() + IDEMPOTENCY_TTL_MS,
+              result,
+            });
+          }
+          return { statusHttp: 200, body: result };
+        } catch {
+          return {
+            statusHttp: 503,
+            body: {
+              ok: false,
+              code: 'SERVER_ERROR',
+              message: 'KONEKSI TERGANGGU. PRESENSI BELUM TERCATAT.',
+              subMessage: 'Gagal menyimpan absensi pendidik ke database.',
+              latencyMs: Math.round(performance.now() - tStart),
+            },
+          };
+        }
+      }
+
       if (!student) {
+        if (!isNisFormat && !/^[A-Z]+-\d+/i.test(upperCode)) {
+          return {
+            statusHttp: 400,
+            body: {
+              ok: false,
+              code: 'FORMAT_TIDAK_VALID',
+              message: 'FORMAT KODE TIDAK VALID. GUNAKAN NIS (XXXX.XX.XXX) ATAU KODE PENDIDIK.',
+              latencyMs: Math.round(performance.now() - tStart),
+            },
+          };
+        }
         return {
           statusHttp: 404,
           body: {
             ok: false,
             code: 'TIDAK_DITEMUKAN',
-            message: 'DATA PESERTA TIDAK DITEMUKAN.',
-            subMessage: `NIS ${normalizedNis} belum terdaftar dalam sistem.`,
+            message: isNisFormat ? 'DATA PESERTA TIDAK DITEMUKAN.' : 'DATA PENDIDIK TIDAK DITEMUKAN.',
+            subMessage: isNisFormat
+              ? `NIS ${normalizedInput} belum terdaftar dalam sistem.`
+              : `Kode pendidik ${upperCode} belum terdaftar dalam sistem.`,
             latencyMs: Math.round(performance.now() - tStart),
           },
         };
@@ -717,7 +1026,7 @@ class AttendanceDataStore {
     await this.ensureLoaded();
     const now = getWitaNowParts();
 
-    const todayAllRecords = this.attendance
+    const todayAllRecords: AttendanceRecord[] = this.attendance
       .filter((r) => r.tanggal === now.tanggal)
       .sort((a, b) => b.waktuScan.localeCompare(a.waktuScan))
       .map((r) => {
@@ -728,10 +1037,36 @@ class AttendanceDataStore {
           idSesi: st?.sesiId ?? r.idSesi,
           namaSesi: homeSession?.namaSesi ?? (st?.sesiId || r.namaSesi),
           fotoUrl: st?.fotoUrl ?? '',
+          subjectType: 'student' as const,
         };
       });
 
     const todayPresentRecords = todayAllRecords.filter((r) => r.statusKehadiran === 'Hadir');
+
+    const todayPresentEducators: AttendanceRecord[] = this.educatorAttendance
+      .filter((r) => r.tanggal === now.tanggal && r.statusKehadiran === 'Hadir' && Boolean(r.jamMasuk))
+      .map((r) => {
+        const edu = this.educatorsById.get(r.educatorId);
+        return {
+          idAbsensi: r.idAbsensi,
+          tanggal: r.tanggal,
+          waktuScan: r.jamMasuk,
+          nis: edu?.kodePendidik ?? r.kodePendidik,
+          namaLengkap: edu?.namaLengkap ?? r.namaLengkap,
+          idSesi: r.idSesi,
+          namaSesi: this.sessionsById.get(r.idSesi)?.namaSesi ?? r.namaSesi,
+          statusKehadiran: 'Hadir' as const,
+          keterangan: r.keterangan,
+          createdAt: r.createdAt,
+          fotoUrl: edu?.fotoUrl ?? '',
+          subjectType: 'educator' as const,
+          jabatan: edu?.jabatan ?? r.jabatan,
+        };
+      });
+
+    const combinedHadirHariIniList = [...todayPresentRecords, ...todayPresentEducators].sort((a, b) =>
+      b.waktuScan.localeCompare(a.waktuScan),
+    );
 
     const activeSessions = this.sessions.filter((s) => s.status === 'Aktif');
     const activeStudents = this.students.filter((s) => s.status === 'Aktif');
@@ -746,6 +1081,10 @@ class AttendanceDataStore {
       this.totalCountByNis,
     );
 
+    const activeAnnouncements = [...this.announcements]
+      .filter((a) => a.status === 'Aktif')
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
     return {
       tanggal: now.tanggal,
       stats: {
@@ -754,7 +1093,8 @@ class AttendanceDataStore {
         sesiKursusAktif: activeSessions.length,
       },
       activeSession: currentSession,
-      hadirHariIniList: todayPresentRecords,
+      activeAnnouncements,
+      hadirHariIniList: combinedHadirHariIniList,
       sessionStats,
       pendingNotifications,
     };
@@ -1724,6 +2064,705 @@ class AttendanceDataStore {
     }
 
     return this.getProfile();
+  }
+
+  // ==================== ANNOUNCEMENTS ====================
+  async getAnnouncements(): Promise<Announcement[]> {
+    await this.ensureLoaded();
+    return [...this.announcements].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async createAnnouncement(input: {
+    judul: string;
+    isi: string;
+    status?: AnnouncementStatus;
+  }): Promise<Announcement> {
+    await this.ensureLoaded();
+    const judul = (input.judul ?? '').trim();
+    const isi = (input.isi ?? '').trim();
+    if (!judul) throw new Error('Judul pengumuman wajib diisi.');
+    if (!isi) throw new Error('Isi pengumuman wajib diisi.');
+
+    const now = getWitaNowParts();
+    const item: Announcement = {
+      id: `ANN-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+      judul,
+      isi,
+      status: input.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+      createdAt: now.iso,
+      updatedAt: now.iso,
+    };
+
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertAnnouncement(item);
+    } else if (this.isSheetsActive()) {
+      await sheetsClient.appendRow('PENGUMUMAN', [
+        item.id,
+        item.judul,
+        item.isi,
+        item.status,
+        item.createdAt,
+        item.updatedAt,
+      ]);
+    }
+
+    this.announcements.unshift(item);
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
+      this.saveLocalFile();
+    }
+    return item;
+  }
+
+  async updateAnnouncement(
+    id: string,
+    patch: { judul?: string; isi?: string; status?: AnnouncementStatus },
+  ): Promise<Announcement> {
+    await this.ensureLoaded();
+    const idx = this.announcements.findIndex((a) => a.id === id);
+    if (idx < 0) throw new Error('Pengumuman tidak ditemukan.');
+    const current = this.announcements[idx];
+    const now = getWitaNowParts();
+    const updated: Announcement = {
+      ...current,
+      judul: patch.judul !== undefined ? patch.judul.trim() : current.judul,
+      isi: patch.isi !== undefined ? patch.isi.trim() : current.isi,
+      status: patch.status !== undefined ? (patch.status === 'Nonaktif' ? 'Nonaktif' : 'Aktif') : current.status,
+      updatedAt: now.iso,
+    };
+    if (!updated.judul) throw new Error('Judul pengumuman wajib diisi.');
+    if (!updated.isi) throw new Error('Isi pengumuman wajib diisi.');
+
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertAnnouncement(updated);
+    } else if (this.isSheetsActive()) {
+      const rowNum = idx + 2;
+      await sheetsClient.updateRange(`PENGUMUMAN!A${rowNum}:F${rowNum}`, [
+        [updated.id, updated.judul, updated.isi, updated.status, updated.createdAt, updated.updatedAt],
+      ]);
+    }
+
+    this.announcements[idx] = updated;
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
+      this.saveLocalFile();
+    }
+    return updated;
+  }
+
+  async deleteAnnouncement(id: string): Promise<void> {
+    await this.ensureLoaded();
+    const exists = this.announcements.some((a) => a.id === id);
+    if (!exists) throw new Error('Pengumuman tidak ditemukan.');
+
+    const remaining = this.announcements.filter((a) => a.id !== id);
+    if (this.isPostgresActive()) {
+      await postgresClient.deleteAnnouncement(id);
+    } else if (this.isSheetsActive()) {
+      await sheetsClient.clearAndWriteSheet(
+        'PENGUMUMAN',
+        SHEET_SCHEMAS.PENGUMUMAN,
+        remaining.map((a) => [a.id, a.judul, a.isi, a.status, a.createdAt, a.updatedAt]),
+      );
+    }
+
+    this.announcements = remaining;
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
+      this.saveLocalFile();
+    }
+  }
+
+  // ==================== EDUCATORS (TIM PENDIDIK) ====================
+  private normalizeEducatorCode(raw: string): string {
+    return raw.trim().toUpperCase().replace(/\s+/g, '');
+  }
+
+  private filterValidSessionIds(sesiIds: string[]): string[] {
+    const unique = Array.from(new Set(sesiIds.map((s) => s.trim()).filter((s) => this.sessionsById.has(s))));
+    return unique;
+  }
+
+  async getEducators(): Promise<Educator[]> {
+    await this.ensureLoaded();
+    return [...this.educators].sort((a, b) => a.kodePendidik.localeCompare(b.kodePendidik));
+  }
+
+  async createEducator(input: {
+    kodePendidik: string;
+    namaLengkap: string;
+    jabatan: string;
+    sesiIds: string[];
+    nomorHp?: string;
+    fotoUrl?: string;
+    status?: EducatorStatus;
+  }): Promise<Educator> {
+    await this.ensureLoaded();
+    const kode = this.normalizeEducatorCode(input.kodePendidik ?? '');
+    if (!kode) throw new Error('Kode pendidik wajib diisi (contoh: PND-001).');
+    if (this.educatorsByCode.has(kode)) {
+      throw new Error(`Kode pendidik ${kode} sudah terdaftar.`);
+    }
+    const nama = (input.namaLengkap ?? '').trim();
+    if (!nama) throw new Error('Nama lengkap pendidik wajib diisi.');
+    const jabatan = (input.jabatan ?? '').trim();
+    if (!jabatan) throw new Error('Jabatan pendidik wajib diisi.');
+
+    const sesiIds = this.filterValidSessionIds(Array.isArray(input.sesiIds) ? input.sesiIds : []);
+    if (sesiIds.length === 0) {
+      throw new Error('Pilih minimal satu sesi jadwal mengajar.');
+    }
+
+    const now = getWitaNowParts();
+    const educator: Educator = {
+      id: `EDU-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+      kodePendidik: kode,
+      namaLengkap: nama,
+      jabatan,
+      sesiIds,
+      nomorHp: (input.nomorHp ?? '').trim(),
+      fotoUrl: (input.fotoUrl ?? '').trim(),
+      status: input.status === 'Tidak Aktif' ? 'Tidak Aktif' : 'Aktif',
+      tanggalBergabung: now.tanggal,
+      updatedAt: now.iso,
+    };
+
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertEducator(educator);
+    } else if (this.isSheetsActive()) {
+      await sheetsClient.appendRow('PENDIDIK', [
+        educator.id,
+        educator.kodePendidik,
+        educator.namaLengkap,
+        educator.jabatan,
+        JSON.stringify(educator.sesiIds),
+        educator.nomorHp,
+        educator.fotoUrl,
+        educator.status,
+        educator.tanggalBergabung,
+        educator.updatedAt,
+      ]);
+    }
+
+    this.educators.push(educator);
+    this.rebuildIndexes();
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
+      this.saveLocalFile();
+    }
+    return this.educatorsById.get(educator.id)!;
+  }
+
+  async updateEducator(
+    id: string,
+    patch: {
+      kodePendidik?: string;
+      namaLengkap?: string;
+      jabatan?: string;
+      sesiIds?: string[];
+      nomorHp?: string;
+      fotoUrl?: string;
+      status?: EducatorStatus;
+    },
+  ): Promise<Educator> {
+    await this.ensureLoaded();
+    const idx = this.educators.findIndex((e) => e.id === id);
+    if (idx < 0) throw new Error('Data pendidik tidak ditemukan.');
+    const current = this.educators[idx];
+
+    const nextKode =
+      patch.kodePendidik !== undefined
+        ? this.normalizeEducatorCode(patch.kodePendidik)
+        : current.kodePendidik;
+    if (!nextKode) throw new Error('Kode pendidik wajib diisi.');
+    if (nextKode !== current.kodePendidik && this.educatorsByCode.has(nextKode)) {
+      throw new Error(`Kode pendidik ${nextKode} sudah digunakan pendidik lain.`);
+    }
+
+    const nextSesiIds =
+      patch.sesiIds !== undefined
+        ? this.filterValidSessionIds(patch.sesiIds)
+        : current.sesiIds;
+    if (nextSesiIds.length === 0) {
+      throw new Error('Pilih minimal satu sesi jadwal mengajar.');
+    }
+
+    const now = getWitaNowParts();
+    const updated: Educator = {
+      ...current,
+      kodePendidik: nextKode,
+      namaLengkap:
+        patch.namaLengkap !== undefined ? patch.namaLengkap.trim() : current.namaLengkap,
+      jabatan: patch.jabatan !== undefined ? patch.jabatan.trim() : current.jabatan,
+      sesiIds: nextSesiIds,
+      nomorHp: patch.nomorHp !== undefined ? patch.nomorHp.trim() : current.nomorHp,
+      fotoUrl: patch.fotoUrl !== undefined ? patch.fotoUrl.trim() : current.fotoUrl,
+      status: patch.status ?? current.status,
+      updatedAt: now.iso,
+    };
+
+    if (!updated.namaLengkap) throw new Error('Nama lengkap pendidik wajib diisi.');
+    if (!updated.jabatan) throw new Error('Jabatan pendidik wajib diisi.');
+
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertEducator(updated);
+    } else if (this.isSheetsActive()) {
+      const rowNum = idx + 2;
+      await sheetsClient.updateRange(`PENDIDIK!A${rowNum}:J${rowNum}`, [
+        [
+          updated.id,
+          updated.kodePendidik,
+          updated.namaLengkap,
+          updated.jabatan,
+          JSON.stringify(updated.sesiIds),
+          updated.nomorHp,
+          updated.fotoUrl,
+          updated.status,
+          updated.tanggalBergabung,
+          updated.updatedAt,
+        ],
+      ]);
+    }
+
+    this.educators[idx] = updated;
+    this.rebuildIndexes();
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
+      this.saveLocalFile();
+    }
+    return this.educatorsById.get(updated.id)!;
+  }
+
+  async deleteEducator(id: string): Promise<{ deletedEducator: Educator; removedAttendanceCount: number }> {
+    await this.ensureLoaded();
+    const target = this.educators.find((e) => e.id === id);
+    if (!target) throw new Error('Data pendidik tidak ditemukan.');
+
+    const remainingEducators = this.educators.filter((e) => e.id !== id);
+    const remainingAttendance = this.educatorAttendance.filter((r) => r.educatorId !== id);
+    const removedAttendanceCount = this.educatorAttendance.length - remainingAttendance.length;
+
+    const photoId =
+      target.fotoUrl.startsWith('/uploads/') || target.fotoUrl.startsWith('/api/photos/')
+        ? path.basename(target.fotoUrl)
+        : null;
+
+    if (this.isPostgresActive()) {
+      await postgresClient.deleteEducator(target.id, photoId);
+    } else if (this.isSheetsActive()) {
+      await sheetsClient.clearAndWriteSheet(
+        'PENDIDIK',
+        SHEET_SCHEMAS.PENDIDIK,
+        remainingEducators.map((ed) => [
+          ed.id,
+          ed.kodePendidik,
+          ed.namaLengkap,
+          ed.jabatan,
+          JSON.stringify(ed.sesiIds),
+          ed.nomorHp,
+          ed.fotoUrl,
+          ed.status,
+          ed.tanggalBergabung,
+          ed.updatedAt,
+        ]),
+      );
+      if (removedAttendanceCount > 0) {
+        await sheetsClient.clearAndWriteSheet(
+          'ABSENSI_PENDIDIK',
+          SHEET_SCHEMAS.ABSENSI_PENDIDIK,
+          remainingAttendance.map((r) => [
+            r.idAbsensi,
+            r.tanggal,
+            r.educatorId,
+            r.kodePendidik,
+            r.namaLengkap,
+            r.jabatan,
+            r.idSesi,
+            r.namaSesi,
+            r.jamMasuk,
+            r.jamPulang,
+            r.durasiMenit,
+            r.statusKehadiran,
+            r.keterangan,
+            r.createdAt,
+            r.updatedAt,
+          ]),
+        );
+      }
+    }
+
+    this.educators = remainingEducators;
+    this.educatorAttendance = remainingAttendance;
+    this.rebuildIndexes();
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
+      this.saveLocalFile();
+    }
+
+    return {
+      deletedEducator: target,
+      removedAttendanceCount,
+    };
+  }
+
+  // ==================== EDUCATOR ATTENDANCE (PER SESI) ====================
+  async getEducatorAttendanceByDate(tanggal: string): Promise<{
+    date: string;
+    isWeekday: boolean;
+    holiday: Holiday | null;
+    educators: Educator[];
+    sessions: Session[];
+    activeSession: Session | null;
+    records: EducatorAttendanceRecord[];
+  }> {
+    await this.ensureLoaded();
+    const now = getWitaNowParts();
+    const targetDate = /^\d{4}-\d{2}-\d{2}$/.test(tanggal) ? tanggal : now.tanggal;
+    const holiday = this.holidays.find((h) => h.tanggal === targetDate) ?? null;
+    const records = this.educatorAttendance
+      .filter((r) => r.tanggal === targetDate)
+      .map((r) => ({
+        ...r,
+        fotoUrl: this.educatorsById.get(r.educatorId)?.fotoUrl ?? '',
+      }));
+
+    return {
+      date: targetDate,
+      isWeekday: isCourseWeekday(targetDate),
+      holiday,
+      educators: this.educators.filter((e) => e.status === 'Aktif'),
+      sessions: this.sessions,
+      activeSession: findActiveSessionAtTime(this.sessions, now.hhmm, 15),
+      records,
+    };
+  }
+
+  private async persistEducatorAttendanceRecord(
+    record: EducatorAttendanceRecord,
+  ): Promise<EducatorAttendanceRecord> {
+    const existingIdx = this.educatorAttendance.findIndex(
+      (r) => r.idAbsensi === record.idAbsensi,
+    );
+
+    if (this.isPostgresActive()) {
+      await postgresClient.upsertEducatorAttendance(record);
+    } else if (this.isSheetsActive()) {
+      const rowValues = [
+        record.idAbsensi,
+        record.tanggal,
+        record.educatorId,
+        record.kodePendidik,
+        record.namaLengkap,
+        record.jabatan,
+        record.idSesi,
+        record.namaSesi,
+        record.jamMasuk,
+        record.jamPulang,
+        record.durasiMenit,
+        record.statusKehadiran,
+        record.keterangan,
+        record.createdAt,
+        record.updatedAt,
+      ];
+      if (existingIdx >= 0) {
+        const rowNum = existingIdx + 2;
+        await sheetsClient.updateRange(`ABSENSI_PENDIDIK!A${rowNum}:O${rowNum}`, [rowValues]);
+      } else {
+        await sheetsClient.appendRow('ABSENSI_PENDIDIK', rowValues);
+      }
+    }
+
+    if (existingIdx >= 0) {
+      this.educatorAttendance[existingIdx] = record;
+    } else {
+      this.educatorAttendance.push(record);
+    }
+    if (!this.isPostgresActive() && !this.isSheetsActive()) {
+      this.saveLocalFile();
+    }
+
+    const fotoUrl = this.educatorsById.get(record.educatorId)?.fotoUrl ?? '';
+    return { ...record, fotoUrl };
+  }
+
+  async checkInOutEducator(input: {
+    action: 'masuk' | 'pulang';
+    educatorId: string;
+    idSesi: string;
+    idAbsensi?: string;
+    tanggal?: string;
+    keterangan?: string;
+  }): Promise<EducatorAttendanceRecord> {
+    await this.ensureLoaded();
+    const now = getWitaNowParts();
+    const tanggal =
+      input.tanggal && /^\d{4}-\d{2}-\d{2}$/.test(input.tanggal.trim())
+        ? input.tanggal.trim()
+        : now.tanggal;
+
+    const educator = this.educatorsById.get(input.educatorId);
+    if (!educator) throw new Error('Data pendidik tidak ditemukan.');
+
+    const session = this.sessionsById.get(input.idSesi);
+    if (!session) throw new Error('Sesi kursus tidak valid.');
+
+    const slotRecords = this.educatorAttendance.filter(
+      (r) => r.tanggal === tanggal && r.educatorId === educator.id && r.idSesi === session.idSesi,
+    );
+    const openShift = [...slotRecords]
+      .reverse()
+      .find((r) => r.statusKehadiran === 'Hadir' && Boolean(r.jamMasuk) && !r.jamPulang);
+
+    if (input.action === 'masuk') {
+      if (openShift) {
+        return {
+          ...openShift,
+          fotoUrl: educator.fotoUrl ?? '',
+        };
+      }
+
+      const unpunchedAlpa = slotRecords.find(
+        (r) => r.statusKehadiran === 'Tanpa Keterangan' && !r.jamMasuk && !r.jamPulang,
+      );
+      const record: EducatorAttendanceRecord = {
+        idAbsensi:
+          unpunchedAlpa?.idAbsensi ??
+          `EABS-${tanggal.replace(/-/g, '')}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+        tanggal,
+        educatorId: educator.id,
+        kodePendidik: educator.kodePendidik,
+        namaLengkap: educator.namaLengkap,
+        jabatan: educator.jabatan,
+        idSesi: session.idSesi,
+        namaSesi: session.namaSesi,
+        jamMasuk: now.waktu,
+        jamPulang: '',
+        durasiMenit: 0,
+        statusKehadiran: 'Hadir',
+        keterangan: input.keterangan !== undefined ? input.keterangan.trim() : '',
+        createdAt: unpunchedAlpa?.createdAt ?? now.iso,
+        updatedAt: now.iso,
+      };
+      return this.persistEducatorAttendanceRecord(record);
+    }
+
+    // action === 'pulang'
+    const targetOpen = input.idAbsensi
+      ? slotRecords.find((r) => r.idAbsensi === input.idAbsensi)
+      : openShift;
+    if (!targetOpen || !targetOpen.jamMasuk || targetOpen.statusKehadiran !== 'Hadir') {
+      throw new Error(
+        `${educator.namaLengkap} belum memiliki catatan Jam Masuk yang belum pulang pada ${session.namaSesi}.`,
+      );
+    }
+    const jamPulang = now.waktu;
+    const durasiMenit = computeDurationMinutes(targetOpen.jamMasuk, jamPulang);
+    const record: EducatorAttendanceRecord = {
+      ...targetOpen,
+      kodePendidik: educator.kodePendidik,
+      namaLengkap: educator.namaLengkap,
+      jabatan: educator.jabatan,
+      namaSesi: session.namaSesi,
+      jamPulang,
+      durasiMenit,
+      statusKehadiran: 'Hadir',
+      keterangan:
+        input.keterangan !== undefined ? input.keterangan.trim() : targetOpen.keterangan,
+      updatedAt: now.iso,
+    };
+    return this.persistEducatorAttendanceRecord(record);
+  }
+
+  async quickScanEducatorCode(input: {
+    kodePendidik: string;
+    idSesi?: string;
+    tanggal?: string;
+  }): Promise<{ action: 'masuk' | 'pulang'; record: EducatorAttendanceRecord }> {
+    await this.ensureLoaded();
+    const kode = this.normalizeEducatorCode(input.kodePendidik ?? '');
+    if (!kode) throw new Error('Masukkan kode pendidik (contoh: PND-001).');
+    const educator = this.educatorsByCode.get(kode);
+    if (!educator) throw new Error(`Pendidik dengan kode ${kode} tidak ditemukan.`);
+    if (educator.status !== 'Aktif') {
+      throw new Error(`${educator.namaLengkap} berstatus Tidak Aktif.`);
+    }
+
+    const now = getWitaNowParts();
+    const tanggal =
+      input.tanggal && /^\d{4}-\d{2}-\d{2}$/.test(input.tanggal.trim())
+        ? input.tanggal.trim()
+        : now.tanggal;
+
+    let targetSesiId = input.idSesi && input.idSesi !== 'ALL' ? input.idSesi : '';
+    if (!targetSesiId) {
+      const current = findActiveSessionAtTime(this.sessions, now.hhmm, 15);
+      if (current && educator.sesiIds.includes(current.idSesi)) {
+        targetSesiId = current.idSesi;
+      } else {
+        targetSesiId = educator.sesiIds[0] ?? current?.idSesi ?? this.sessions[0]?.idSesi ?? '';
+      }
+    }
+
+    if (!targetSesiId || !this.sessionsById.has(targetSesiId)) {
+      throw new Error('Tidak ada sesi mengajar yang tersedia untuk pendidik ini.');
+    }
+    if (educator.sesiIds.length > 0 && !educator.sesiIds.includes(targetSesiId)) {
+      const sessName = this.sessionsById.get(targetSesiId)?.namaSesi ?? targetSesiId;
+      throw new Error(`${educator.namaLengkap} tidak terjadwal mengajar pada ${sessName}.`);
+    }
+
+    // Look for an open shift on the selected session (or any session if auto-mode)
+    const openShift = [...this.educatorAttendance]
+      .reverse()
+      .find(
+        (r) =>
+          r.tanggal === tanggal &&
+          r.educatorId === educator.id &&
+          r.idSesi === targetSesiId &&
+          r.statusKehadiran === 'Hadir' &&
+          Boolean(r.jamMasuk) &&
+          !r.jamPulang,
+      );
+
+    if (openShift) {
+      const rec = await this.checkInOutEducator({
+        action: 'pulang',
+        educatorId: educator.id,
+        idSesi: targetSesiId,
+        idAbsensi: openShift.idAbsensi,
+        tanggal,
+      });
+      return { action: 'pulang', record: rec };
+    }
+
+    const rec = await this.checkInOutEducator({
+      action: 'masuk',
+      educatorId: educator.id,
+      idSesi: targetSesiId,
+      tanggal,
+    });
+    return { action: 'masuk', record: rec };
+  }
+
+  async recordManualEducatorAttendance(input: {
+    idAbsensi?: string;
+    createNew?: boolean;
+    tanggal: string;
+    educatorId: string;
+    idSesi: string;
+    statusKehadiran: AttendanceStatus;
+    jamMasuk?: string;
+    jamPulang?: string;
+    keterangan?: string;
+  }): Promise<EducatorAttendanceRecord> {
+    await this.ensureLoaded();
+    const tanggal = (input.tanggal ?? '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) {
+      throw new Error('Format tanggal tidak valid.');
+    }
+    const educator = this.educatorsById.get(input.educatorId);
+    if (!educator) throw new Error('Data pendidik tidak ditemukan.');
+    const session = this.sessionsById.get(input.idSesi);
+    if (!session) throw new Error('Sesi kursus tidak valid.');
+
+    const allowed: AttendanceStatus[] = ['Hadir', 'Sakit', 'Izin', 'Tanpa Keterangan'];
+    if (!allowed.includes(input.statusKehadiran)) {
+      throw new Error('Status kehadiran tidak valid.');
+    }
+
+    const now = getWitaNowParts();
+    const existing = input.createNew
+      ? undefined
+      : input.idAbsensi
+        ? this.educatorAttendance.find((r) => r.idAbsensi === input.idAbsensi)
+        : this.educatorAttendance.find(
+            (r) => r.tanggal === tanggal && r.educatorId === educator.id && r.idSesi === session.idSesi,
+          );
+
+    const normalizeTime = (val?: string): string => {
+      if (!val) return '';
+      const cleaned = val.trim().replace(/\./g, ':');
+      if (/^\d{2}:\d{2}$/.test(cleaned)) return `${cleaned}:00`;
+      if (/^\d{2}:\d{2}:\d{2}$/.test(cleaned)) return cleaned;
+      return cleaned;
+    };
+
+    const isPresent = input.statusKehadiran === 'Hadir';
+    const jamMasuk = isPresent
+      ? normalizeTime(input.jamMasuk) || existing?.jamMasuk || session.jamMulai + ':00'
+      : '';
+    const jamPulang = isPresent ? normalizeTime(input.jamPulang) : '';
+    const durasiMenit = isPresent ? computeDurationMinutes(jamMasuk, jamPulang) : 0;
+
+    const record: EducatorAttendanceRecord = {
+      idAbsensi:
+        existing?.idAbsensi ??
+        `EABS-${tanggal.replace(/-/g, '')}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`,
+      tanggal,
+      educatorId: educator.id,
+      kodePendidik: educator.kodePendidik,
+      namaLengkap: educator.namaLengkap,
+      jabatan: educator.jabatan,
+      idSesi: session.idSesi,
+      namaSesi: session.namaSesi,
+      jamMasuk,
+      jamPulang,
+      durasiMenit,
+      statusKehadiran: input.statusKehadiran,
+      keterangan: (input.keterangan ?? '').trim(),
+      createdAt: existing?.createdAt ?? now.iso,
+      updatedAt: now.iso,
+    };
+
+    return this.persistEducatorAttendanceRecord(record);
+  }
+
+  async deleteEducatorAttendance(idAbsensi: string): Promise<void> {
+    await this.ensureLoaded();
+    const exists = this.educatorAttendance.some((r) => r.idAbsensi === idAbsensi);
+    if (!exists) return;
+
+    this.educatorAttendance = this.educatorAttendance.filter((r) => r.idAbsensi !== idAbsensi);
+
+    if (this.isPostgresActive()) {
+      await postgresClient.deleteEducatorAttendance(idAbsensi);
+    } else if (this.isSheetsActive()) {
+      await sheetsClient.clearAndWriteSheet(
+        'ABSENSI_PENDIDIK',
+        SHEET_SCHEMAS.ABSENSI_PENDIDIK,
+        this.educatorAttendance.map((r) => [
+          r.idAbsensi,
+          r.tanggal,
+          r.educatorId,
+          r.kodePendidik,
+          r.namaLengkap,
+          r.jabatan,
+          r.idSesi,
+          r.namaSesi,
+          r.jamMasuk,
+          r.jamPulang,
+          r.durasiMenit,
+          r.statusKehadiran,
+          r.keterangan,
+          r.createdAt,
+          r.updatedAt,
+        ]),
+      );
+    } else {
+      this.saveLocalFile();
+    }
+  }
+
+  async getEducatorReports(params: {
+    startDate: string;
+    endDate: string;
+    educatorId?: string;
+    sesiId?: string;
+  }) {
+    await this.ensureLoaded();
+    return buildEducatorReport(
+      this.educators,
+      this.sessions,
+      this.educatorAttendance,
+      params.startDate,
+      params.endDate,
+      params.educatorId || 'ALL',
+      params.sesiId || 'ALL',
+    );
   }
 }
 

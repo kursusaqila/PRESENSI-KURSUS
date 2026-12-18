@@ -40,6 +40,8 @@ export interface AttendanceRecord {
   keterangan?: string;
   createdAt: string;
   fotoUrl?: string;
+  subjectType?: 'student' | 'educator';
+  jabatan?: string;
 }
 
 export interface Holiday {
@@ -97,6 +99,7 @@ export interface ScanResponse {
   code: ScanOutcomeCode;
   message: string;
   subMessage?: string;
+  subjectType?: 'student' | 'educator';
   student?: {
     id: string;
     nis: string;
@@ -105,6 +108,14 @@ export interface ScanResponse {
     fotoUrl: string;
     kuotaKehadiran: number;
     totalKehadiran: number;
+  };
+  educator?: {
+    id: string;
+    kodePendidik: string;
+    namaLengkap: string;
+    jabatan: string;
+    sesiIds: string[];
+    fotoUrl: string;
   };
   session?: {
     idSesi: string;
@@ -142,6 +153,7 @@ export interface DashboardData {
     sesiKursusAktif: number;
   };
   activeSession: Session | null;
+  activeAnnouncements: Announcement[];
   hadirHariIniList: AttendanceRecord[];
   sessionStats: SessionDashboardStats[];
   pendingNotifications: SessionNotification[];
@@ -204,3 +216,64 @@ export interface StudentDetailReport {
   persentaseKuota: number;
   riwayat: AttendanceRecord[];
 }
+
+export type AnnouncementStatus = 'Aktif' | 'Nonaktif';
+
+export interface Announcement {
+  id: string;
+  judul: string;
+  isi: string;
+  status: AnnouncementStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type EducatorStatus = 'Aktif' | 'Tidak Aktif';
+
+export interface Educator {
+  id: string;
+  kodePendidik: string;
+  namaLengkap: string;
+  jabatan: string;
+  sesiIds: string[];
+  nomorHp: string;
+  fotoUrl: string;
+  status: EducatorStatus;
+  tanggalBergabung: string;
+  updatedAt: string;
+}
+
+export interface EducatorAttendanceRecord {
+  idAbsensi: string;
+  tanggal: string;
+  educatorId: string;
+  kodePendidik: string;
+  namaLengkap: string;
+  jabatan: string;
+  idSesi: string;
+  namaSesi: string;
+  jamMasuk: string;
+  jamPulang: string;
+  durasiMenit: number;
+  statusKehadiran: AttendanceStatus;
+  keterangan: string;
+  createdAt: string;
+  updatedAt: string;
+  fotoUrl?: string;
+}
+
+export interface EducatorReportSummaryRow {
+  educatorId: string;
+  kodePendidik: string;
+  namaLengkap: string;
+  jabatan: string;
+  sesiLabels: string;
+  totalHadir: number;
+  totalSakit: number;
+  totalIzin: number;
+  totalTanpaKeterangan: number;
+  totalSesiTercatat: number;
+  totalMenitMengajar: number;
+  persentaseKehadiran: number;
+}
+

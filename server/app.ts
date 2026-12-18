@@ -519,6 +519,190 @@ export function createApiApp(): Express {
     }
   });
 
+  // ==================== ANNOUNCEMENTS ====================
+  app.get('/api/announcements', async (_req: Request, res: Response) => {
+    try {
+      const items = await dataStore.getAnnouncements();
+      res.json({ items });
+    } catch (err) {
+      res
+        .status(500)
+        .json({ error: err instanceof Error ? err.message : 'Gagal memuat pengumuman.' });
+    }
+  });
+
+  app.post('/api/announcements', async (req: Request, res: Response) => {
+    try {
+      const item = await dataStore.createAnnouncement(req.body);
+      res.status(201).json({ announcement: item });
+    } catch (err) {
+      res
+        .status(400)
+        .json({ error: err instanceof Error ? err.message : 'Gagal menyimpan pengumuman.' });
+    }
+  });
+
+  app.put('/api/announcements/:id', async (req: Request, res: Response) => {
+    try {
+      const item = await dataStore.updateAnnouncement(String(req.params.id), req.body);
+      res.json({ announcement: item });
+    } catch (err) {
+      res
+        .status(400)
+        .json({ error: err instanceof Error ? err.message : 'Gagal memperbarui pengumuman.' });
+    }
+  });
+
+  app.delete('/api/announcements/:id', async (req: Request, res: Response) => {
+    try {
+      await dataStore.deleteAnnouncement(String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      res
+        .status(400)
+        .json({ error: err instanceof Error ? err.message : 'Gagal menghapus pengumuman.' });
+    }
+  });
+
+  // ==================== EDUCATORS (TIM PENDIDIK) ====================
+  app.get('/api/educators', async (_req: Request, res: Response) => {
+    try {
+      const items = await dataStore.getEducators();
+      res.json({ items });
+    } catch (err) {
+      res
+        .status(500)
+        .json({ error: err instanceof Error ? err.message : 'Gagal memuat tim pendidik.' });
+    }
+  });
+
+  app.post('/api/educators', async (req: Request, res: Response) => {
+    try {
+      const educator = await dataStore.createEducator(req.body);
+      res.status(201).json({ educator });
+    } catch (err) {
+      res
+        .status(400)
+        .json({ error: err instanceof Error ? err.message : 'Gagal menambahkan pendidik.' });
+    }
+  });
+
+  app.put('/api/educators/:id', async (req: Request, res: Response) => {
+    try {
+      const educator = await dataStore.updateEducator(String(req.params.id), req.body);
+      res.json({ educator });
+    } catch (err) {
+      res
+        .status(400)
+        .json({ error: err instanceof Error ? err.message : 'Gagal memperbarui pendidik.' });
+    }
+  });
+
+  app.delete('/api/educators/:id', async (req: Request, res: Response) => {
+    try {
+      const result = await dataStore.deleteEducator(String(req.params.id));
+      res.json({
+        ok: true,
+        deletedId: result.deletedEducator.id,
+        removedAttendanceCount: result.removedAttendanceCount,
+      });
+    } catch (err) {
+      res
+        .status(400)
+        .json({ error: err instanceof Error ? err.message : 'Gagal menghapus pendidik.' });
+    }
+  });
+
+  // ==================== EDUCATOR ATTENDANCE & REPORTS ====================
+  app.get('/api/educator-attendance/by-date', async (req: Request, res: Response) => {
+    try {
+      const date = String(req.query.date ?? getWitaNowParts().tanggal);
+      const data = await dataStore.getEducatorAttendanceByDate(date);
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal memuat presensi pendidik.',
+      });
+    }
+  });
+
+  app.post('/api/educator-attendance/check', async (req: Request, res: Response) => {
+    try {
+      const action = req.body?.action === 'pulang' ? 'pulang' : 'masuk';
+      const record = await dataStore.checkInOutEducator({
+        action,
+        educatorId: String(req.body?.educatorId ?? ''),
+        idSesi: String(req.body?.idSesi ?? ''),
+        idAbsensi: req.body?.idAbsensi ? String(req.body.idAbsensi) : undefined,
+        tanggal: req.body?.tanggal ? String(req.body.tanggal) : undefined,
+        keterangan: req.body?.keterangan !== undefined ? String(req.body.keterangan) : undefined,
+      });
+      res.json({ record });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mencatat presensi pendidik.',
+      });
+    }
+  });
+
+  app.post('/api/educator-attendance/quick-scan', async (req: Request, res: Response) => {
+    try {
+      const result = await dataStore.quickScanEducatorCode({
+        kodePendidik: String(req.body?.kodePendidik ?? ''),
+        idSesi: req.body?.idSesi ? String(req.body.idSesi) : undefined,
+        tanggal: req.body?.tanggal ? String(req.body.tanggal) : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memproses kode pendidik.',
+      });
+    }
+  });
+
+  app.post('/api/educator-attendance/manual', async (req: Request, res: Response) => {
+    try {
+      const record = await dataStore.recordManualEducatorAttendance(req.body);
+      res.json({ record });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan presensi manual pendidik.',
+      });
+    }
+  });
+
+  app.delete('/api/educator-attendance/:id', async (req: Request, res: Response) => {
+    try {
+      await dataStore.deleteEducatorAttendance(String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal menghapus catatan presensi pendidik.',
+      });
+    }
+  });
+
+  app.get('/api/educator-reports', async (req: Request, res: Response) => {
+    try {
+      const now = getWitaNowParts();
+      const startDate = String(req.query.startDate ?? getWitaDateOffset(-6));
+      const endDate = String(req.query.endDate ?? now.tanggal);
+      const educatorId = String(req.query.educatorId ?? 'ALL');
+      const sesiId = String(req.query.sesiId ?? 'ALL');
+      const data = await dataStore.getEducatorReports({
+        startDate,
+        endDate,
+        educatorId,
+        sesiId,
+      });
+      res.json({ startDate, endDate, ...data });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal membuat rekap pendidik.',
+      });
+    }
+  });
+
   // Never let unmatched or errored /api/* requests fall through to Vite HTML fallback
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Endpoint API tidak ditemukan.' });

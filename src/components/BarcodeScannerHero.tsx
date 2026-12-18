@@ -116,7 +116,7 @@ export const BarcodeScannerHero: React.FC<BarcodeScannerHeroProps> = ({
       if (cleaned.length >= 4) {
         dispatchScan(cleaned);
       }
-    }, 180);
+    }, 300);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -143,17 +143,17 @@ export const BarcodeScannerHero: React.FC<BarcodeScannerHeroProps> = ({
         <ScanBarcode className="w-4 h-4 text-white/90 shrink-0" />
         <div className="min-w-0">
           <h2 className="text-sm font-bold text-white tracking-wide leading-tight">
-            SCAN ID CARD PESERTA
+            SCAN ID CARD
           </h2>
           <p className="text-[11px] text-white/75 truncate">
-            Pindai barcode kartu identitas peserta didik.
+            Pindai barcode NIS peserta atau kode pendidik.
           </p>
         </div>
       </div>
 
       <div className="relative">
         <label htmlFor="nis-barcode-input" className="sr-only">
-          Input Scan Barcode NIS
+          Input Scan Barcode NIS atau Kode Pendidik
         </label>
         <input
           id="nis-barcode-input"
@@ -168,7 +168,7 @@ export const BarcodeScannerHero: React.FC<BarcodeScannerHeroProps> = ({
           onKeyDown={handleKeyDown}
           onFocus={() => setIsFocused(true)}
           onBlur={() => setIsFocused(false)}
-          placeholder="Contoh: 2026.01.001"
+          placeholder="2026.01.001 / PND-001"
           className={`w-full pl-3 pr-16 py-2.5 rounded-lg bg-white text-[#1F1612] placeholder:text-[#8C7A70] font-mono text-sm sm:text-base font-semibold tracking-wider border-2 transition-colors focus:outline-none ${
             isFocused ? 'border-[#915032] ring-2 ring-white/20' : 'border-white/60'
           }`}

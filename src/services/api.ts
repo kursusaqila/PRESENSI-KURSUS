@@ -1,8 +1,14 @@
 import type {
+  Announcement,
+  AnnouncementStatus,
   AttendanceRecord,
   AttendanceStatus,
   CourseProfile,
   DashboardData,
+  Educator,
+  EducatorAttendanceRecord,
+  EducatorReportSummaryRow,
+  EducatorStatus,
   Holiday,
   PaginatedStudentsResponse,
   ScanResponse,
@@ -260,4 +266,131 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ idNotifikasi }),
     }),
+
+  // ==================== ANNOUNCEMENTS ====================
+  getAnnouncements: () => apiFetch<{ items: Announcement[] }>('/api/announcements'),
+
+  createAnnouncement: (payload: { judul: string; isi: string; status: AnnouncementStatus }) =>
+    apiFetch<{ announcement: Announcement }>('/api/announcements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAnnouncement: (
+    id: string,
+    payload: Partial<{ judul: string; isi: string; status: AnnouncementStatus }>,
+  ) =>
+    apiFetch<{ announcement: Announcement }>(`/api/announcements/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAnnouncement: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/announcements/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  // ==================== EDUCATORS (TIM PENDIDIK) ====================
+  getEducators: () => apiFetch<{ items: Educator[] }>('/api/educators'),
+
+  createEducator: (payload: {
+    kodePendidik: string;
+    namaLengkap: string;
+    jabatan: string;
+    sesiIds: string[];
+    nomorHp: string;
+    fotoUrl: string;
+    status: EducatorStatus;
+  }) =>
+    apiFetch<{ educator: Educator }>('/api/educators', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateEducator: (
+    id: string,
+    payload: Partial<{
+      kodePendidik: string;
+      namaLengkap: string;
+      jabatan: string;
+      sesiIds: string[];
+      nomorHp: string;
+      fotoUrl: string;
+      status: EducatorStatus;
+    }>,
+  ) =>
+    apiFetch<{ educator: Educator }>(`/api/educators/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteEducator: (id: string) =>
+    apiFetch<{ ok: boolean; deletedId: string; removedAttendanceCount: number }>(
+      `/api/educators/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+
+  getEducatorAttendanceByDate: (date: string) =>
+    apiFetch<{
+      date: string;
+      isWeekday: boolean;
+      holiday: Holiday | null;
+      educators: Educator[];
+      sessions: Session[];
+      activeSession: Session | null;
+      records: EducatorAttendanceRecord[];
+    }>(`/api/educator-attendance/by-date?date=${encodeURIComponent(date)}`),
+
+  checkInOutEducator: (payload: {
+    action: 'masuk' | 'pulang';
+    educatorId: string;
+    idSesi: string;
+    idAbsensi?: string;
+    tanggal?: string;
+    keterangan?: string;
+  }) =>
+    apiFetch<{ record: EducatorAttendanceRecord }>('/api/educator-attendance/check', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  quickScanEducatorCode: (payload: { kodePendidik: string; idSesi?: string; tanggal?: string }) =>
+    apiFetch<{ action: 'masuk' | 'pulang'; record: EducatorAttendanceRecord }>(
+      '/api/educator-attendance/quick-scan',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  recordManualEducatorAttendance: (payload: {
+    idAbsensi?: string;
+    createNew?: boolean;
+    tanggal: string;
+    educatorId: string;
+    idSesi: string;
+    statusKehadiran: AttendanceStatus;
+    jamMasuk?: string;
+    jamPulang?: string;
+    keterangan?: string;
+  }) =>
+    apiFetch<{ record: EducatorAttendanceRecord }>('/api/educator-attendance/manual', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteEducatorAttendance: (idAbsensi: string) =>
+    apiFetch<{ ok: boolean }>(`/api/educator-attendance/${encodeURIComponent(idAbsensi)}`, {
+      method: 'DELETE',
+    }),
+
+  getEducatorReports: (query: Record<string, string>) => {
+    const qs = new URLSearchParams(query);
+    return apiFetch<{
+      startDate: string;
+      endDate: string;
+      summaryRows: EducatorReportSummaryRow[];
+      detailRows: EducatorAttendanceRecord[];
+    }>(`/api/educator-reports?${qs.toString()}`);
+  },
 };

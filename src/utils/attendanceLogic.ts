@@ -1,6 +1,9 @@
 import type {
   AttendanceRecord,
   DailyReportRow,
+  Educator,
+  EducatorAttendanceRecord,
+  EducatorReportSummaryRow,
   Holiday,
   MonthlyReportRow,
   Session,
@@ -422,3 +425,101 @@ export function buildMonthlyReport(
     holidayCount: fullStats.holidayCount,
   };
 }
+
+export function computeDurationMinutes(jamMasuk: string, jamPulang: string): number {
+  const parseSeconds = (val: string): number => {
+    const cleaned = val.replace(/\./g, ':').trim();
+    const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(cleaned);
+    if (!m) return -1;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    const sec = Number(m[3] ?? '0');
+    if (h < 0 || h > 23 || min < 0 || min > 59 || sec < 0 || sec > 59) return -1;
+    return h * 3600 + min * 60 + sec;
+  };
+  const startSec = parseSeconds(jamMasuk);
+  const endSec = parseSeconds(jamPulang);
+  if (startSec < 0 || endSec < 0 || endSec < startSec) return 0;
+  return Math.round((endSec - startSec) / 60);
+}
+
+export function formatDurationLabel(minutes: number): string {
+  if (!minutes || minutes <= 0) return '—';
+  const hrs = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hrs === 0) return `${mins} mnt`;
+  if (mins === 0) return `${hrs} jam`;
+  return `${hrs}j ${mins}m`;
+}
+
+export function buildEducatorReport(
+  educators: Educator[],
+  sessions: Session[],
+  records: EducatorAttendanceRecord[],
+  startDate: string,
+  endDate: string,
+  educatorIdFilter = 'ALL',
+  sesiIdFilter = 'ALL',
+): {
+  summaryRows: EducatorReportSummaryRow[];
+  detailRows: EducatorAttendanceRecord[];
+} {
+  const sessionMap = new Map(sessions.map((s) => [s.idSesi, s.namaSesi]));
+  const filteredRecords = records
+    .filter((r) => {
+      if (r.tanggal < startDate || r.tanggal > endDate) return false;
+      if (educatorIdFilter !== 'ALL' && r.educatorId !== educatorIdFilter) return false;
+      if (sesiIdFilter !== 'ALL' && r.idSesi !== sesiIdFilter) return false;
+      return true;
+    })
+    .sort((a, b) =>
+      `${b.tanggal} ${b.jamMasuk || '00:00'}`.localeCompare(
+        `${a.tanggal} ${a.jamMasuk || '00:00'}`,
+      ),
+    );
+
+  const targetEducators = educators.filter((e) => {
+    if (educatorIdFilter !== 'ALL' && e.id !== educatorIdFilter) return false;
+    if (sesiIdFilter !== 'ALL' && !e.sesiIds.includes(sesiIdFilter)) return false;
+    return true;
+  });
+
+  const summaryRows: EducatorReportSummaryRow[] = targetEducators.map((ed) => {
+    const edRecords = filteredRecords.filter((r) => r.educatorId === ed.id);
+    const totalHadir = edRecords.filter((r) => r.statusKehadiran === 'Hadir').length;
+    const totalSakit = edRecords.filter((r) => r.statusKehadiran === 'Sakit').length;
+    const totalIzin = edRecords.filter((r) => r.statusKehadiran === 'Izin').length;
+    const totalTanpaKeterangan = edRecords.filter(
+      (r) => r.statusKehadiran === 'Tanpa Keterangan',
+    ).length;
+    const totalSesiTercatat = edRecords.length;
+    const totalMenitMengajar = edRecords.reduce(
+      (acc, r) =>
+        acc + (r.durasiMenit > 0 ? r.durasiMenit : computeDurationMinutes(r.jamMasuk, r.jamPulang)),
+      0,
+    );
+    const persentaseKehadiran =
+      totalSesiTercatat > 0 ? Math.min(100, Math.round((totalHadir / totalSesiTercatat) * 100)) : 0;
+
+    return {
+      educatorId: ed.id,
+      kodePendidik: ed.kodePendidik,
+      namaLengkap: ed.namaLengkap,
+      jabatan: ed.jabatan,
+      sesiLabels: ed.sesiIds.map((id) => sessionMap.get(id) ?? id).join(', '),
+      totalHadir,
+      totalSakit,
+      totalIzin,
+      totalTanpaKeterangan,
+      totalSesiTercatat,
+      totalMenitMengajar,
+      persentaseKehadiran,
+    };
+  });
+
+  return {
+    summaryRows,
+    detailRows: filteredRecords,
+  };
+}
+

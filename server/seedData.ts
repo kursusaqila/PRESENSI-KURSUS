@@ -1,6 +1,9 @@
 import type {
+  Announcement,
   AttendanceRecord,
   CourseProfile,
+  Educator,
+  EducatorAttendanceRecord,
   Holiday,
   Session,
   SessionNotification,
@@ -25,6 +28,9 @@ export interface DatabaseSnapshot {
   profile: CourseProfile;
   notifications: SessionNotification[];
   admins: StoredAdmin[];
+  announcements: Announcement[];
+  educators: Educator[];
+  educatorAttendance: EducatorAttendanceRecord[];
 }
 
 const PORTRAITS = [
@@ -292,6 +298,101 @@ export function createInitialSeedData(): DatabaseSnapshot {
     zonaWaktu: 'Asia/Makassar',
   };
 
+  const announcements: Announcement[] = [
+    {
+      id: 'ANN-001',
+      judul: 'Siapkan Kartu ID Sebelum Masuk Kelas',
+      isi: 'Pastikan seluruh peserta memindai barcode ID Card pada meja operator maksimal 15 menit sebelum sesi dimulai.',
+      status: 'Aktif',
+      createdAt: now.iso,
+      updatedAt: now.iso,
+    },
+    {
+      id: 'ANN-002',
+      judul: 'Jadwal Evaluasi Praktik Akhir Bulan',
+      isi: 'Ujian evaluasi kompetensi akan dilaksanakan pada minggu terakhir bulan berjalan. Harap koordinasi dengan instruktur sesi masing-masing.',
+      status: 'Aktif',
+      createdAt: now.iso,
+      updatedAt: now.iso,
+    },
+  ];
+
+  const educators: Educator[] = [
+    {
+      id: 'EDU-001',
+      kodePendidik: 'PND-001',
+      namaLengkap: 'Ahmad Fauzi, S.Kom',
+      jabatan: 'Pimpinan & Instruktur Utama',
+      sesiIds: ['SESI-1', 'SESI-2'],
+      nomorHp: '081250008899',
+      fotoUrl: PORTRAITS[1],
+      status: 'Aktif',
+      tanggalBergabung: '2025-01-10',
+      updatedAt: now.iso,
+    },
+    {
+      id: 'EDU-002',
+      kodePendidik: 'PND-002',
+      namaLengkap: 'Rina Marlina, S.Pd',
+      jabatan: 'Instruktur Administrasi Perkantoran',
+      sesiIds: ['SESI-1', 'SESI-3', 'SESI-4'],
+      nomorHp: '081250007711',
+      fotoUrl: PORTRAITS[0],
+      status: 'Aktif',
+      tanggalBergabung: '2025-03-01',
+      updatedAt: now.iso,
+    },
+    {
+      id: 'EDU-003',
+      kodePendidik: 'PND-003',
+      namaLengkap: 'Budi Santoso, S.T',
+      jabatan: 'Instruktur Desain & Multimedia',
+      sesiIds: ['SESI-2', 'SESI-4', 'SESI-5'],
+      nomorHp: '081250006622',
+      fotoUrl: PORTRAITS[3],
+      status: 'Aktif',
+      tanggalBergabung: '2025-05-15',
+      updatedAt: now.iso,
+    },
+  ];
+
+  const educatorAttendance: EducatorAttendanceRecord[] = [
+    {
+      idAbsensi: 'EABS-SEED-001',
+      tanggal: yesterday,
+      educatorId: 'EDU-001',
+      kodePendidik: 'PND-001',
+      namaLengkap: 'Ahmad Fauzi, S.Kom',
+      jabatan: 'Pimpinan & Instruktur Utama',
+      idSesi: 'SESI-1',
+      namaSesi: 'Sesi 1',
+      jamMasuk: '07:55:10',
+      jamPulang: '10:02:15',
+      durasiMenit: 127,
+      statusKehadiran: 'Hadir',
+      keterangan: '',
+      createdAt: `${yesterday}T07:55:10+08:00`,
+      updatedAt: `${yesterday}T10:02:15+08:00`,
+    },
+    {
+      idAbsensi: 'EABS-SEED-002',
+      tanggal: yesterday,
+      educatorId: 'EDU-002',
+      kodePendidik: 'PND-002',
+      namaLengkap: 'Rina Marlina, S.Pd',
+      jabatan: 'Instruktur Administrasi Perkantoran',
+      idSesi: 'SESI-3',
+      namaSesi: 'Sesi 3',
+      jamMasuk: '12:56:00',
+      jamPulang: '15:01:20',
+      durasiMenit: 125,
+      statusKehadiran: 'Hadir',
+      keterangan: '',
+      createdAt: `${yesterday}T12:56:00+08:00`,
+      updatedAt: `${yesterday}T15:01:20+08:00`,
+    },
+  ];
+
   return {
     students,
     sessions,
@@ -300,5 +401,8 @@ export function createInitialSeedData(): DatabaseSnapshot {
     profile,
     notifications: [],
     admins: [],
+    announcements,
+    educators,
+    educatorAttendance,
   };
 }
