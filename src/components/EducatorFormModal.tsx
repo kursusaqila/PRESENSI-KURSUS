@@ -4,16 +4,18 @@ import { api } from '../services/api.ts';
 import type { Educator, EducatorStatus, Session } from '../types/index.ts';
 import {
   EDUCATOR_JABATAN_OPTIONS,
+  EDUCATOR_SESSIONS,
   isValidEducatorCode,
   normalizeEducatorCodeInput,
   normalizeEducatorJabatan,
+  normalizeEducatorSessionIds,
 } from '../utils/attendanceLogic.ts';
 import { StudentAvatar } from './StudentAvatar.tsx';
 
 interface EducatorFormModalProps {
   open: boolean;
   editingEducator: Educator | null;
-  sessions: Session[];
+  sessions?: Session[];
   suggestedCode: string;
   onClose: () => void;
   onSaved: (educator: Educator) => void;
@@ -66,7 +68,6 @@ async function compressImageToBase64(file: File): Promise<{ base64Data: string; 
 export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
   open,
   editingEducator,
-  sessions,
   suggestedCode,
   onClose,
   onSaved,
@@ -93,7 +94,7 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
       setKodePendidik(editingEducator.kodePendidik);
       setNamaLengkap(editingEducator.namaLengkap);
       setJabatan(resolveInitialJabatan(editingEducator.jabatan));
-      setSesiIds([...editingEducator.sesiIds]);
+      setSesiIds(normalizeEducatorSessionIds(editingEducator.sesiIds));
       setNomorHp(editingEducator.nomorHp || '');
       setFotoUrl(editingEducator.fotoUrl || '');
       setStatus(editingEducator.status);
@@ -101,7 +102,7 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
       setKodePendidik(suggestedCode);
       setNamaLengkap('');
       setJabatan(EDUCATOR_JABATAN_OPTIONS[0]);
-      setSesiIds(sessions[0] ? [sessions[0].idSesi] : []);
+      setSesiIds([EDUCATOR_SESSIONS[0].idSesi]);
       setNomorHp('');
       setFotoUrl('');
       setStatus('Aktif');
@@ -162,10 +163,6 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
     const normalizedJabatan = normalizeEducatorJabatan(jabatan);
     if (!normalizedJabatan) {
       setError('Pilih jabatan pendidik.');
-      return;
-    }
-    if (sesiIds.length === 0) {
-      setError('Pilih minimal 1 sesi mengajar untuk pendidik ini.');
       return;
     }
 
@@ -337,19 +334,19 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-xs font-semibold text-[#1F1612]">
-                Pembagian Sesi Mengajar (pilih satu atau lebih)
+                Sesi Waktu Mengajar (opsional)
               </span>
               <span className="text-[11px] font-mono text-[#6B584E] tabular-nums">
                 {sesiIds.length} sesi dipilih
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {sessions.map((s) => {
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {EDUCATOR_SESSIONS.map((s) => {
                 const checked = sesiIds.includes(s.idSesi);
                 return (
                   <label
                     key={s.idSesi}
-                    className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                    className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
                       checked
                         ? 'border-[#62260a] bg-[#FAF5F2] text-[#62260a] font-semibold'
                         : 'border-[#E5DBD5] bg-white text-[#1F1612] hover:bg-[#FAF8F6]'

@@ -30,7 +30,14 @@ import type {
   Holiday,
   Session,
 } from '../types/index.ts';
-import { formatDurationLabel } from '../utils/attendanceLogic.ts';
+import {
+  EDUCATOR_SESSIONS,
+  formatDurationLabel,
+  formatEducatorSessionIds,
+  normalizeEducatorSessionIds,
+  resolveEducatorRecordSession,
+  resolveEducatorTimeSession,
+} from '../utils/attendanceLogic.ts';
 
 type EducatorTab = 'absensi' | 'data' | 'rekap';
 
@@ -62,10 +69,10 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Tab 1: Absensi Per Sesi
+  // Tab 1: Daftar Hadir Harian (Datang & Pulang dalam 3 Sesi Waktu)
   const [attDate, setAttDate] = useState(() => clock.isoDate);
-  const [attSessionId, setAttSessionId] = useState('AUTO');
-  const [attActiveSession, setAttActiveSession] = useState<Session | null>(null);
+  const [attSessionFilter, setAttSessionFilter] = useState<'ALL' | 'PAGI' | 'SIANG' | 'MALAM'>('ALL');
+  const [attSearch, setAttSearch] = useState('');
   const [attRecords, setAttRecords] = useState<EducatorAttendanceRecord[]>([]);
   const [attHoliday, setAttHoliday] = useState<Holiday | null>(null);
   const [attIsWeekday, setAttIsWeekday] = useState(true);
@@ -77,9 +84,9 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
   // Manual Entry Modal
   const [manualModal, setManualModal] = useState<{
     educator: Educator;
-    session: Session;
     existing: EducatorAttendanceRecord | null;
   } | null>(null);
+  const [manualSessionId, setManualSessionId] = useState<'PAGI' | 'SIANG' | 'MALAM'>('PAGI');
   const [manualStatus, setManualStatus] = useState<AttendanceStatus>('Hadir');
   const [manualMasuk, setManualMasuk] = useState('');
   const [manualPulang, setManualPulang] = useState('');
@@ -102,7 +109,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
   });
   const [rekapEnd, setRekapEnd] = useState(() => clock.isoDate);
   const [rekapEducatorId, setRekapEducatorId] = useState('ALL');
-  const [rekapSesiId, setRekapSesiId] = useState('ALL');
+  const [rekapSessionId, setRekapSessionId] = useState<'ALL' | 'PAGI' | 'SIANG' | 'MALAM'>('ALL');
   const [summaryRows, setSummaryRows] = useState<EducatorReportSummaryRow[]>([]);
   const [detailRows, setDetailRows] = useState<EducatorAttendanceRecord[]>([]);
   const [rekapLoading, setRekapLoading] = useState(false);
@@ -114,12 +121,11 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
       const res = await api.getEducatorAttendanceByDate(attDate);
       setEducators(res.educators);
       setSessions(res.sessions);
-      setAttActiveSession(res.activeSession);
       setAttRecords(res.records);
       setAttHoliday(res.holiday);
       setAttIsWeekday(res.isWeekday);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat absensi pendidik.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat daftar hadir instruktur.');
     } finally {
       setAttLoading(false);
     }
@@ -133,16 +139,16 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
         startDate: rekapStart,
         endDate: rekapEnd,
         educatorId: rekapEducatorId,
-        sesiId: rekapSesiId,
+        sesiId: rekapSessionId,
       });
       setSummaryRows(res.summaryRows);
       setDetailRows(res.detailRows);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat rekap absensi pendidik.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat rekap absensi instruktur.');
     } finally {
       setRekapLoading(false);
     }
-  }, [rekapStart, rekapEnd, rekapEducatorId, rekapSesiId]);
+  }, [rekapStart, rekapEnd, rekapEducatorId, rekapSessionId]);
 
   useEffect(() => {
     loadAttendance();
@@ -154,85 +160,95 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
     }
   }, [tab, loadRekap]);
 
-  const sessionMap = useMemo(() => new Map(sessions.map((s) => [s.idSesi, s])), [sessions]);
-
-  const effectiveSelectedSessionId = useMemo(() => {
-    if (attSessionId === 'AUTO') {
-      return attActiveSession?.idSesi ?? sessions.find((s) => s.status === 'Aktif')?.idSesi ?? 'ALL';
-    }
-    return attSessionId;
-  }, [attSessionId, attActiveSession, sessions]);
-
-  // Build row list strictly filtered by educator's assigned sessions, preserving multiple shifts per day
+  // Daily rows per active educator across the 3 sessions (Pagi, Siang, Malam), allowing multi-shift ("datang lagi")
   const attendanceRows = useMemo(() => {
-    const recordsBySlot = new Map<string, EducatorAttendanceRecord[]>();
+    const recordsByEducator = new Map<string, EducatorAttendanceRecord[]>();
     for (const r of attRecords) {
-      const slotKey = `${r.educatorId}::${r.idSesi}`;
-      const list = recordsBySlot.get(slotKey) ?? [];
+      const list = recordsByEducator.get(r.educatorId) ?? [];
       list.push(r);
-      recordsBySlot.set(slotKey, list);
+      recordsByEducator.set(r.educatorId, list);
     }
 
-    const activeEducators = educators.filter((e) => e.status === 'Aktif');
-    const targetSessions =
-      effectiveSelectedSessionId === 'ALL'
-        ? sessions.filter((s) => s.status === 'Aktif')
-        : sessions.filter((s) => s.idSesi === effectiveSelectedSessionId);
+    const q = attSearch.trim().toLowerCase();
+    const activeEducators = educators
+      .filter((e) => e.status === 'Aktif')
+      .filter(
+        (e) =>
+          !q ||
+          e.namaLengkap.toLowerCase().includes(q) ||
+          e.kodePendidik.toLowerCase().includes(q) ||
+          e.jabatan.toLowerCase().includes(q),
+      );
 
     const rows: Array<{
       key: string;
-      slotKey: string;
       educator: Educator;
-      session: Session;
       record: EducatorAttendanceRecord | null;
       shiftIndex: number;
       shiftCount: number;
       hasOpenShift: boolean;
-      isLastInSlot: boolean;
+      isLastForEducator: boolean;
     }> = [];
 
-    for (const session of targetSessions) {
-      const assigned = activeEducators.filter((ed) => ed.sesiIds.includes(session.idSesi));
-      for (const ed of assigned) {
-        const slotKey = `${ed.id}::${session.idSesi}`;
-        const slotList = [...(recordsBySlot.get(slotKey) ?? [])].sort((a, b) =>
-          (a.jamMasuk || a.createdAt).localeCompare(b.jamMasuk || b.createdAt),
-        );
-        const hasOpenShift = slotList.some(
-          (r) => r.statusKehadiran === 'Hadir' && Boolean(r.jamMasuk) && !r.jamPulang,
-        );
+    for (const ed of activeEducators) {
+      const allEduList = [...(recordsByEducator.get(ed.id) ?? [])].sort((a, b) =>
+        (a.jamMasuk || a.createdAt).localeCompare(b.jamMasuk || b.createdAt),
+      );
+      const hasOpenShift = allEduList.some(
+        (r) => r.statusKehadiran === 'Hadir' && Boolean(r.jamMasuk) && !r.jamPulang,
+      );
+      const visibleList =
+        attSessionFilter === 'ALL'
+          ? allEduList
+          : allEduList.filter((r) => resolveEducatorRecordSession(r)?.idSesi === attSessionFilter);
 
-        if (slotList.length === 0) {
+      if (visibleList.length === 0) {
+        rows.push({
+          key: `${ed.id}-${attSessionFilter}`,
+          educator: ed,
+          record: null,
+          shiftIndex: 0,
+          shiftCount: 0,
+          hasOpenShift,
+          isLastForEducator: true,
+        });
+      } else {
+        visibleList.forEach((rec, idx) => {
           rows.push({
-            key: slotKey,
-            slotKey,
+            key: rec.idAbsensi,
             educator: ed,
-            session,
-            record: null,
-            shiftIndex: 0,
-            shiftCount: 0,
-            hasOpenShift: false,
-            isLastInSlot: true,
+            record: rec,
+            shiftIndex: idx + 1,
+            shiftCount: visibleList.length,
+            hasOpenShift,
+            isLastForEducator: idx === visibleList.length - 1,
           });
-        } else {
-          slotList.forEach((rec, idx) => {
-            rows.push({
-              key: rec.idAbsensi,
-              slotKey,
-              educator: ed,
-              session,
-              record: rec,
-              shiftIndex: idx + 1,
-              shiftCount: slotList.length,
-              hasOpenShift,
-              isLastInSlot: idx === slotList.length - 1,
-            });
-          });
-        }
+        });
       }
     }
     return rows;
-  }, [attRecords, educators, sessions, effectiveSelectedSessionId]);
+  }, [attRecords, educators, attSearch, attSessionFilter]);
+
+  const dailySummary = useMemo(() => {
+    const activeCount = educators.filter((e) => e.status === 'Aktif').length;
+    const filteredRecords =
+      attSessionFilter === 'ALL'
+        ? attRecords
+        : attRecords.filter((r) => resolveEducatorRecordSession(r)?.idSesi === attSessionFilter);
+    const openEducatorIds = new Set(
+      filteredRecords
+        .filter((r) => r.statusKehadiran === 'Hadir' && Boolean(r.jamMasuk) && !r.jamPulang)
+        .map((r) => r.educatorId),
+    );
+    const completedCount = filteredRecords.filter(
+      (r) => r.statusKehadiran === 'Hadir' && Boolean(r.jamPulang),
+    ).length;
+    return {
+      activeCount,
+      openCount: openEducatorIds.size,
+      completedCount,
+    };
+  }, [educators, attRecords, attSessionFilter]);
 
   const suggestedCode = useMemo(() => {
     const year = clock.isoDate.slice(0, 4) || '2026';
@@ -253,24 +269,25 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
     try {
       const res = await api.quickScanEducatorCode({
         kodePendidik: cleaned,
-        idSesi: effectiveSelectedSessionId === 'ALL' ? undefined : effectiveSelectedSessionId,
+        idSesi: attSessionFilter !== 'ALL' ? attSessionFilter : undefined,
         tanggal: attDate,
       });
       setQuickCode('');
+      const sesiText = resolveEducatorRecordSession(res.record)?.namaSesi ?? res.record.namaSesi;
       if (res.action === 'masuk') {
         setSuccessMsg(
-          `Jam Masuk tercatat untuk ${res.record.namaLengkap} (${res.record.namaSesi}) pukul ${res.record.jamMasuk} WITA.`,
+          `Jam Datang (${sesiText}) tercatat untuk ${res.record.namaLengkap} pukul ${res.record.jamMasuk} WITA.`,
         );
       } else {
         const durText =
           res.record.durasiMenit > 0 ? ` · Durasi ${formatDurationLabel(res.record.durasiMenit)}` : '';
         setSuccessMsg(
-          `Jam Pulang tercatat untuk ${res.record.namaLengkap} (${res.record.namaSesi}) pukul ${res.record.jamPulang} WITA${durText}.`,
+          `Jam Pulang (${sesiText}) tercatat untuk ${res.record.namaLengkap} pukul ${res.record.jamPulang} WITA${durText}.`,
         );
       }
       await loadAttendance();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mencatat presensi kode pendidik.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mencatat presensi kode instruktur.');
     } finally {
       setQuickSubmitting(false);
     }
@@ -279,10 +296,9 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
   const handleCheckInOut = async (
     action: 'masuk' | 'pulang',
     educator: Educator,
-    session: Session,
     idAbsensi?: string,
   ) => {
-    const rowKey = idAbsensi || `${educator.id}::${session.idSesi}`;
+    const rowKey = idAbsensi || `${educator.id}-${attSessionFilter}`;
     setBusyRowKey(rowKey);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -290,20 +306,21 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
       const res = await api.checkInOutEducator({
         action,
         educatorId: educator.id,
-        idSesi: session.idSesi,
+        idSesi: attSessionFilter !== 'ALL' ? attSessionFilter : undefined,
         idAbsensi,
         tanggal: attDate,
       });
+      const sesiText = resolveEducatorRecordSession(res.record)?.namaSesi ?? res.record.namaSesi;
       const durSuffix =
         res.record.durasiMenit > 0 ? ` (${formatDurationLabel(res.record.durasiMenit)})` : '';
       setSuccessMsg(
         action === 'masuk'
-          ? `Jam Masuk ${educator.namaLengkap} (${session.namaSesi}) tercatat pukul ${res.record.jamMasuk} WITA.`
-          : `Jam Pulang ${educator.namaLengkap} (${session.namaSesi}) tercatat pukul ${res.record.jamPulang} WITA${durSuffix}.`,
+          ? `Jam Datang (${sesiText}) ${educator.namaLengkap} tercatat pukul ${res.record.jamMasuk} WITA.`
+          : `Jam Pulang (${sesiText}) ${educator.namaLengkap} tercatat pukul ${res.record.jamPulang} WITA${durSuffix}.`,
       );
       await loadAttendance();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mencatat jam presensi pendidik.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mencatat jam presensi instruktur.');
     } finally {
       setBusyRowKey(null);
     }
@@ -311,13 +328,26 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
 
   const openManualModal = (
     educator: Educator,
-    session: Session,
     existing: EducatorAttendanceRecord | null,
   ) => {
-    setManualModal({ educator, session, existing });
+    setManualModal({ educator, existing });
+    const existingSession = existing ? resolveEducatorRecordSession(existing) : null;
+    const defaultSession =
+      existingSession ??
+      (attSessionFilter !== 'ALL'
+        ? EDUCATOR_SESSIONS.find((s) => s.idSesi === attSessionFilter) ??
+          resolveEducatorTimeSession(clock.timeString)
+        : resolveEducatorTimeSession(clock.timeString));
+    setManualSessionId(defaultSession.idSesi);
     setManualStatus(existing?.statusKehadiran ?? 'Hadir');
-    setManualMasuk(existing?.jamMasuk || session.jamMulai);
-    setManualPulang(existing?.jamPulang || session.jamSelesai);
+    setManualMasuk(
+      existing?.jamMasuk
+        ? existing.jamMasuk.slice(0, 5)
+        : attSessionFilter !== 'ALL'
+          ? defaultSession.jamMulai
+          : clock.timeString.slice(0, 5) || defaultSession.jamMulai,
+    );
+    setManualPulang(existing?.jamPulang ? existing.jamPulang.slice(0, 5) : '');
     setManualNote(existing?.keterangan || '');
   };
 
@@ -333,33 +363,29 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
         createNew: !manualModal.existing,
         tanggal: attDate,
         educatorId: manualModal.educator.id,
-        idSesi: manualModal.session.idSesi,
+        idSesi: manualSessionId,
         statusKehadiran: manualStatus,
         jamMasuk: manualStatus === 'Hadir' ? manualMasuk.trim() : '',
         jamPulang: manualStatus === 'Hadir' ? manualPulang.trim() : '',
         keterangan: manualNote.trim(),
       });
-      setSuccessMsg(
-        `Presensi manual ${manualModal.educator.namaLengkap} (${manualModal.session.namaSesi}) berhasil disimpan.`,
-      );
+      setSuccessMsg(`Presensi manual ${manualModal.educator.namaLengkap} berhasil disimpan.`);
       setManualModal(null);
       await loadAttendance();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan presensi manual pendidik.');
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan presensi manual instruktur.');
     } finally {
       setManualSaving(false);
     }
   };
 
   const handleDeleteAttendanceRecord = async (record: EducatorAttendanceRecord) => {
-    setBusyRowKey(`${record.educatorId}::${record.idSesi}`);
+    setBusyRowKey(record.idAbsensi);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
       await api.deleteEducatorAttendance(record.idAbsensi);
-      setSuccessMsg(
-        `Catatan presensi ${record.namaLengkap} (${record.namaSesi}) tanggal ${record.tanggal} dihapus.`,
-      );
+      setSuccessMsg(`Catatan presensi ${record.namaLengkap} tanggal ${record.tanggal} dihapus.`);
       await loadAttendance();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus catatan presensi.');
@@ -372,7 +398,12 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
   const filteredEducators = useMemo(() => {
     const q = search.trim().toLowerCase();
     return educators.filter((ed) => {
-      if (sesiFilter !== 'ALL' && !ed.sesiIds.includes(sesiFilter)) return false;
+      if (
+        sesiFilter !== 'ALL' &&
+        !normalizeEducatorSessionIds(ed.sesiIds).includes(sesiFilter as 'PAGI' | 'SIANG' | 'MALAM')
+      ) {
+        return false;
+      }
       if (statusFilter !== 'ALL' && ed.status !== statusFilter) return false;
       if (
         q &&
@@ -440,7 +471,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
         { type: String, value: ed.jabatan },
         {
           type: String,
-          value: ed.sesiIds.map((id) => sessionMap.get(id)?.namaSesi ?? id).join(', '),
+          value: formatEducatorSessionIds(ed.sesiIds),
         },
         { type: String, value: ed.nomorHp || '-' },
         { type: String, value: ed.status },
@@ -466,20 +497,20 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
         headerCell('Kode'),
         headerCell('Nama Pendidik'),
         headerCell('Jabatan'),
-        headerCell('Sesi Mengajar'),
-        headerCell('Hadir'),
+        headerCell('Total Datang'),
+        headerCell('Hari Hadir'),
         headerCell('Sakit'),
         headerCell('Izin'),
         headerCell('Tanpa Ket.'),
-        headerCell('Total Jam Mengajar'),
+        headerCell('Total Jam'),
         headerCell('Persentase (%)'),
       ],
       ...summaryRows.map((r): Row => [
         { type: String, value: r.kodePendidik },
         { type: String, value: r.namaLengkap },
         { type: String, value: r.jabatan },
-        { type: String, value: r.sesiLabels || '-' },
         { type: Number, value: r.totalHadir },
+        { type: Number, value: r.totalHariHadir ?? r.totalHadir },
         { type: Number, value: r.totalSakit },
         { type: Number, value: r.totalIzin },
         { type: Number, value: r.totalTanpaKeterangan },
@@ -487,13 +518,14 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
         { type: Number, value: r.persentaseKehadiran },
       ]),
       [],
-      [{ value: 'LOG DETAIL PER SESI', fontWeight: 'bold' }],
+      [{ value: 'LOG JAM DATANG & PULANG', fontWeight: 'bold' }],
       [
         headerCell('Tanggal'),
         headerCell('Kode'),
         headerCell('Nama Pendidik'),
+        headerCell('Jabatan'),
         headerCell('Sesi'),
-        headerCell('Jam Masuk'),
+        headerCell('Jam Datang'),
         headerCell('Jam Pulang'),
         headerCell('Durasi'),
         headerCell('Status'),
@@ -503,7 +535,8 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
         { type: String, value: d.tanggal },
         { type: String, value: d.kodePendidik },
         { type: String, value: d.namaLengkap },
-        { type: String, value: d.namaSesi },
+        { type: String, value: d.jabatan },
+        { type: String, value: resolveEducatorRecordSession(d)?.namaSesi ?? (d.namaSesi || '-') },
         { type: String, value: d.jamMasuk || '-' },
         { type: String, value: d.jamPulang || '-' },
         { type: String, value: formatDurationLabel(d.durasiMenit) },
@@ -523,7 +556,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
         <div className="inline-flex flex-wrap gap-1 p-1 bg-[#F3EBE6] rounded-lg">
           {(
             [
-              { id: 'absensi', label: 'Absensi Per Sesi', icon: Clock },
+              { id: 'absensi', label: 'Daftar Hadir', icon: Clock },
               { id: 'data', label: 'Data Tim Pendidik', icon: GraduationCap },
               { id: 'rekap', label: 'Rekap Absensi', icon: ClipboardCheck },
             ] as Array<{ id: EducatorTab; label: string; icon: React.FC<{ className?: string }> }>
@@ -548,7 +581,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
         </div>
 
         <div className="text-xs text-[#6B584E] font-mono tabular-nums">
-          {educators.filter((e) => e.status === 'Aktif').length} pendidik aktif · Pembagian per sesi
+          {dailySummary.activeCount} instruktur aktif · Pagi 08:00–12:00 · Siang 13:00–17:00 · Malam 19:00–21:00
         </div>
       </div>
 
@@ -581,11 +614,11 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
         </div>
       )}
 
-      {/* ==================== TAB 1: ABSENSI PER SESI ==================== */}
+      {/* ==================== TAB 1: DAFTAR HADIR HARIAN ==================== */}
       {tab === 'absensi' && (
         <div className="space-y-5">
           {/* Controls & Quick Code Scan */}
-          <div className="bg-white border border-[#E5DBD5] rounded-xl p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+          <div className="bg-white border border-[#E5DBD5] rounded-xl p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-end">
             <div className="lg:col-span-3">
               <label htmlFor="ed-att-date" className="block text-xs font-semibold text-[#6B584E] mb-1">
                 Tanggal Presensi
@@ -599,22 +632,20 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
               />
             </div>
 
-            <div className="lg:col-span-4">
+            <div className="lg:col-span-3">
               <label htmlFor="ed-att-session" className="block text-xs font-semibold text-[#6B584E] mb-1">
-                Sesi Mengajar
+                Sesi Waktu
               </label>
               <select
                 id="ed-att-session"
-                value={attSessionId}
-                onChange={(e) => setAttSessionId(e.target.value)}
+                value={attSessionFilter}
+                onChange={(e) =>
+                  setAttSessionFilter(e.target.value as 'ALL' | 'PAGI' | 'SIANG' | 'MALAM')
+                }
                 className="w-full px-3 py-2 text-sm border border-[#D8CAC2] rounded-lg bg-white focus:outline-none focus:border-[#62260a]"
               >
-                <option value="AUTO">
-                  Otomatis Sesi Aktif (
-                  {attActiveSession ? attActiveSession.namaSesi : sessions[0]?.namaSesi ?? 'Semua'})
-                </option>
-                <option value="ALL">Tampilkan Semua Sesi</option>
-                {sessions.map((s) => (
+                <option value="ALL">Semua Sesi (Otomatis WITA)</option>
+                {EDUCATOR_SESSIONS.map((s) => (
                   <option key={s.idSesi} value={s.idSesi}>
                     {s.namaSesi} ({s.jamMulai}–{s.jamSelesai})
                   </option>
@@ -622,13 +653,33 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
               </select>
             </div>
 
-            <form onSubmit={handleQuickScan} className="lg:col-span-5 flex items-end gap-2">
+            <div className="sm:col-span-2 lg:col-span-6">
+              <label htmlFor="ed-att-search" className="block text-xs font-semibold text-[#6B584E] mb-1">
+                Cari Instruktur
+              </label>
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#915032] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="ed-att-search"
+                  type="search"
+                  value={attSearch}
+                  onChange={(e) => setAttSearch(e.target.value)}
+                  placeholder="Nama, kode, atau jabatan..."
+                  className="w-full pl-9 pr-3 py-2 text-sm border border-[#D8CAC2] rounded-lg focus:outline-none focus:border-[#62260a]"
+                />
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleQuickScan}
+              className="sm:col-span-2 lg:col-span-12 pt-3 border-t border-[#EFE7E2] flex flex-col sm:flex-row sm:items-end gap-2.5"
+            >
               <div className="flex-1 min-w-0">
                 <label
                   htmlFor="ed-quick-code"
-                  className="block text-xs font-semibold text-[#6B584E] mb-1 whitespace-nowrap truncate"
+                  className="block text-xs font-semibold text-[#6B584E] mb-1"
                 >
-                  Kode Pendidik (Masuk / Pulang)
+                  Kode Instruktur (Datang / Pulang / Datang Lagi)
                 </label>
                 <input
                   id="ed-quick-code"
@@ -642,9 +693,9 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
               <button
                 type="submit"
                 disabled={quickSubmitting || !quickCode.trim()}
-                className="px-4 py-2 rounded-lg bg-[#62260a] hover:bg-[#4e1d07] disabled:opacity-50 text-white text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                className="w-full sm:w-auto px-4 py-2 rounded-lg bg-[#62260a] hover:bg-[#4e1d07] disabled:opacity-50 text-white text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {quickSubmitting ? 'Memproses...' : 'Catat Masuk / Pulang'}
+                {quickSubmitting ? 'Memproses...' : 'Catat Datang / Pulang'}
               </button>
             </form>
           </div>
@@ -653,19 +704,19 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
             <div className="bg-[#FAF5F2] border border-[#E5DBD5] rounded-xl px-4 py-3 text-xs text-[#62260a]">
               {attHoliday
                 ? `Tanggal ${attDate} tercatat sebagai hari libur: ${attHoliday.keterangan}.`
-                : `Tanggal ${attDate} adalah akhir pekan (Sabtu/Minggu). Presensi tetap dapat dicatat apabila ada sesi tambahan.`}
+                : `Tanggal ${attDate} adalah akhir pekan (Sabtu/Minggu). Kehadiran tetap dapat dicatat apabila instruktur bertugas.`}
             </div>
           )}
 
-          {/* Session Educator Attendance Table */}
+          {/* Simple Arrival / Departure Attendance Table */}
           <div className="bg-white border border-[#E5DBD5] rounded-xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#E5DBD5] flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B584E]">
               <span>
-                Jadwal Pendidik Pada Tanggal{' '}
+                Daftar Hadir Instruktur{' '}
                 <strong className="text-[#1F1612] font-mono tabular-nums">{attDate}</strong>
               </span>
               <span className="font-mono tabular-nums">
-                {attendanceRows.length} penugasan sesi ditampilkan
+                {dailySummary.openCount} sedang hadir · {dailySummary.completedCount} catatan selesai
               </span>
             </div>
 
@@ -673,9 +724,9 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
               <table className="w-full text-sm text-left">
                 <thead className="bg-[#FAF8F6] border-b border-[#E5DBD5] text-xs font-semibold text-[#6B584E]">
                   <tr>
-                    <th className="px-5 py-3">Pendidik</th>
-                    <th className="px-4 py-3">Sesi Mengajar</th>
-                    <th className="px-4 py-3">Jam Masuk</th>
+                    <th className="px-5 py-3">Instruktur</th>
+                    <th className="px-4 py-3">Sesi</th>
+                    <th className="px-4 py-3">Jam Datang</th>
                     <th className="px-4 py-3">Jam Pulang</th>
                     <th className="px-4 py-3">Durasi</th>
                     <th className="px-4 py-3">Status</th>
@@ -686,14 +737,14 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                   {attLoading ? (
                     <tr>
                       <td colSpan={7} className="px-5 py-8 text-center text-[#6B584E]">
-                        Memuat jadwal & catatan presensi pendidik...
+                        Memuat daftar hadir instruktur...
                       </td>
                     </tr>
                   ) : attendanceRows.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-5 py-8 text-center text-[#6B584E]">
-                        Belum ada pendidik yang ditugaskan pada sesi ini. Atur pembagian sesi di
-                        tab Data Tim Pendidik.
+                        Belum ada instruktur aktif yang sesuai pencarian. Tambahkan melalui tab Data
+                        Tim Pendidik.
                       </td>
                     </tr>
                   ) : (
@@ -701,21 +752,32 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                       ({
                         key,
                         educator,
-                        session,
                         record,
                         shiftIndex,
                         shiftCount,
                         hasOpenShift,
-                        isLastInSlot,
+                        isLastForEducator,
                       }) => {
                         const isBusy = busyRowKey === key;
-                        const canCheckInFirst = !record;
-                        const canCheckInAgain = Boolean(record) && !hasOpenShift && isLastInSlot;
+                        const canCheckInFirst = !record && !hasOpenShift;
+                        const canCheckInAgain =
+                          Boolean(record) && !hasOpenShift && isLastForEducator;
                         const canCheckOut =
                           record &&
                           record.statusKehadiran === 'Hadir' &&
                           Boolean(record.jamMasuk) &&
                           !record.jamPulang;
+                        const recSession = record ? resolveEducatorRecordSession(record) : null;
+
+                        const statusLabel = !record
+                          ? hasOpenShift
+                            ? 'Sedang Hadir (Sesi lain)'
+                            : 'Belum Datang'
+                          : record.statusKehadiran === 'Hadir'
+                            ? record.jamPulang
+                              ? 'Hadir · Pulang'
+                              : 'Sedang Hadir'
+                            : record.statusKehadiran;
 
                         return (
                           <tr key={key} className="hover:bg-[#FAF8F6]">
@@ -729,6 +791,11 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                                 <div className="min-w-0">
                                   <div className="font-semibold text-[#1F1612] truncate">
                                     {educator.namaLengkap}
+                                    {shiftCount > 1 && (
+                                      <span className="ml-2 text-xs font-mono font-medium text-[#915032]">
+                                        · Datang ke-{shiftIndex}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="text-xs text-[#6B584E] truncate">
                                     <span className="font-mono font-semibold text-[#62260a]">
@@ -741,17 +808,20 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                               </div>
                             </td>
                             <td className="px-4 py-3 whitespace-nowrap">
-                              <div className="font-medium text-[#1F1612]">
-                                {session.namaSesi}
-                                {shiftCount > 1 && (
-                                  <span className="ml-1.5 text-xs font-mono text-[#915032]">
-                                    · Masuk ke-{shiftIndex}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-xs font-mono text-[#6B584E] tabular-nums">
-                                {session.jamMulai}–{session.jamSelesai}
-                              </div>
+                              {recSession ? (
+                                <div>
+                                  <div className="text-xs font-semibold text-[#62260a]">
+                                    {recSession.namaSesi}
+                                  </div>
+                                  <div className="text-[11px] font-mono text-[#6B584E] tabular-nums">
+                                    {recSession.jamMulai}–{recSession.jamSelesai}
+                                  </div>
+                                </div>
+                              ) : record?.namaSesi ? (
+                                <span className="text-xs text-[#4A3B34]">{record.namaSesi}</span>
+                              ) : (
+                                <span className="text-xs text-[#6B584E]">—</span>
+                              )}
                             </td>
                             <td className="px-4 py-3 font-mono tabular-nums whitespace-nowrap text-[#15803D] font-semibold">
                               {record?.jamMasuk || '—'}
@@ -768,10 +838,10 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                                   record?.statusKehadiran,
                                 )}`}
                               >
-                                {record ? record.statusKehadiran : 'Belum Absen'}
+                                {statusLabel}
                               </div>
                               {record?.keterangan && (
-                                <div className="text-[11px] text-[#6B584E] max-w-[160px] truncate">
+                                <div className="text-[11px] text-[#6B584E] max-w-[180px] truncate">
                                   {record.keterangan}
                                 </div>
                               )}
@@ -782,22 +852,22 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                                   <button
                                     type="button"
                                     disabled={isBusy}
-                                    onClick={() => handleCheckInOut('masuk', educator, session)}
+                                    onClick={() => handleCheckInOut('masuk', educator)}
                                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
                                   >
                                     <LogIn className="w-3.5 h-3.5" />
-                                    <span>Masuk</span>
+                                    <span>Datang</span>
                                   </button>
                                 )}
                                 {canCheckInAgain && (
                                   <button
                                     type="button"
                                     disabled={isBusy}
-                                    onClick={() => handleCheckInOut('masuk', educator, session)}
+                                    onClick={() => handleCheckInOut('masuk', educator)}
                                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
                                   >
                                     <LogIn className="w-3.5 h-3.5" />
-                                    <span>Masuk Lagi</span>
+                                    <span>Datang Lagi</span>
                                   </button>
                                 )}
                                 {canCheckOut && (
@@ -805,7 +875,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                                     type="button"
                                     disabled={isBusy}
                                     onClick={() =>
-                                      handleCheckInOut('pulang', educator, session, record.idAbsensi)
+                                      handleCheckInOut('pulang', educator, record.idAbsensi)
                                     }
                                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#62260a] hover:bg-[#4e1d07] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
                                   >
@@ -816,7 +886,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() => openManualModal(educator, session, record)}
+                                  onClick={() => openManualModal(educator, record)}
                                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#D8CAC2] text-xs font-semibold text-[#62260a] hover:bg-[#FAF5F2] cursor-pointer"
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
@@ -827,7 +897,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                                     type="button"
                                     disabled={isBusy}
                                     onClick={() => handleDeleteAttendanceRecord(record)}
-                                    aria-label={`Hapus presensi ${educator.namaLengkap} ${session.namaSesi}`}
+                                    aria-label={`Hapus presensi ${educator.namaLengkap}`}
                                     title="Hapus Catatan Presensi"
                                     className="p-1.5 rounded-lg border border-[#FECACA] text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
                                   >
@@ -872,9 +942,9 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                 className="px-3.5 py-2 text-sm border border-[#D8CAC2] rounded-lg bg-white focus:outline-none focus:border-[#62260a]"
               >
                 <option value="ALL">Semua Sesi</option>
-                {sessions.map((s) => (
+                {EDUCATOR_SESSIONS.map((s) => (
                   <option key={s.idSesi} value={s.idSesi}>
-                    {s.namaSesi}
+                    {s.namaSesi} ({s.jamMulai}–{s.jamSelesai})
                   </option>
                 ))}
               </select>
@@ -920,7 +990,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
               <span>
                 Menampilkan <strong className="text-[#1F1612] font-mono tabular-nums">{filteredEducators.length}</strong> pendidik
               </span>
-              <span>Setiap pendidik dapat ditugaskan ke 1 atau lebih sesi</span>
+              <span>Jadwal pendidik dibagi menjadi Pagi, Siang, dan Malam</span>
             </div>
 
             <div className="overflow-x-auto">
@@ -977,9 +1047,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                           {ed.jabatan}
                         </td>
                         <td className="px-4 py-3 text-xs text-[#4A3B34]">
-                          {ed.sesiIds
-                            .map((id) => sessionMap.get(id)?.namaSesi ?? id)
-                            .join(', ') || '—'}
+                          {formatEducatorSessionIds(ed.sesiIds)}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
                           <span
@@ -1073,7 +1141,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
               </div>
               <div>
                 <label htmlFor="ed-rep-person" className="block text-xs font-semibold text-[#6B584E] mb-1">
-                  Pendidik
+                  Instruktur
                 </label>
                 <select
                   id="ed-rep-person"
@@ -1081,7 +1149,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                   onChange={(e) => setRekapEducatorId(e.target.value)}
                   className="px-3 py-1.5 text-sm border border-[#D8CAC2] rounded-lg bg-white"
                 >
-                  <option value="ALL">Semua Pendidik</option>
+                  <option value="ALL">Semua Instruktur</option>
                   {educators.map((ed) => (
                     <option key={ed.id} value={ed.id}>
                       {ed.kodePendidik} — {ed.namaLengkap}
@@ -1090,19 +1158,21 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                 </select>
               </div>
               <div>
-                <label htmlFor="ed-rep-sesi" className="block text-xs font-semibold text-[#6B584E] mb-1">
-                  Sesi
+                <label htmlFor="ed-rep-session" className="block text-xs font-semibold text-[#6B584E] mb-1">
+                  Sesi Waktu
                 </label>
                 <select
-                  id="ed-rep-sesi"
-                  value={rekapSesiId}
-                  onChange={(e) => setRekapSesiId(e.target.value)}
+                  id="ed-rep-session"
+                  value={rekapSessionId}
+                  onChange={(e) =>
+                    setRekapSessionId(e.target.value as 'ALL' | 'PAGI' | 'SIANG' | 'MALAM')
+                  }
                   className="px-3 py-1.5 text-sm border border-[#D8CAC2] rounded-lg bg-white"
                 >
                   <option value="ALL">Semua Sesi</option>
-                  {sessions.map((s) => (
+                  {EDUCATOR_SESSIONS.map((s) => (
                     <option key={s.idSesi} value={s.idSesi}>
-                      {s.namaSesi}
+                      {s.namaSesi} ({s.jamMulai}–{s.jamSelesai})
                     </option>
                   ))}
                 </select>
@@ -1166,16 +1236,16 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
               <>
                 <div className="space-y-2">
                   <h3 className="text-sm font-bold text-[#1F1612]">
-                    Ringkasan Kehadiran & Durasi Mengajar
+                    Ringkasan Kehadiran & Total Jam
                   </h3>
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm text-left border-collapse">
                       <thead>
                         <tr className="bg-[#FAF8F6] border-y border-[#E5DBD5] text-xs font-semibold text-[#62260a]">
-                          <th className="px-3 py-2.5">Pendidik</th>
+                          <th className="px-3 py-2.5">Instruktur</th>
                           <th className="px-3 py-2.5">Jabatan</th>
-                          <th className="px-3 py-2.5">Sesi Tugas</th>
-                          <th className="px-2.5 py-2.5 text-right">Hadir</th>
+                          <th className="px-2.5 py-2.5 text-right">Datang</th>
+                          <th className="px-2.5 py-2.5 text-right">Hari</th>
                           <th className="px-2.5 py-2.5 text-right">Sakit</th>
                           <th className="px-2.5 py-2.5 text-right">Izin</th>
                           <th className="px-2.5 py-2.5 text-right">Tanpa Ket.</th>
@@ -1187,7 +1257,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                         {summaryRows.length === 0 ? (
                           <tr>
                             <td colSpan={9} className="px-3 py-6 text-center text-[#6B584E]">
-                              Belum ada data pendidik pada filter ini.
+                              Belum ada data instruktur pada filter ini.
                             </td>
                           </tr>
                         ) : (
@@ -1200,11 +1270,11 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                                 </div>
                               </td>
                               <td className="px-3 py-2.5 text-xs text-[#4A3B34]">{row.jabatan}</td>
-                              <td className="px-3 py-2.5 text-xs text-[#6B584E]">
-                                {row.sesiLabels || '—'}
-                              </td>
                               <td className="px-2.5 py-2.5 text-right font-mono tabular-nums font-semibold text-[#15803D]">
                                 {row.totalHadir}
+                              </td>
+                              <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-[#1F1612]">
+                                {row.totalHariHadir ?? row.totalHadir}
                               </td>
                               <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-[#1D4ED8]">
                                 {row.totalSakit}
@@ -1230,16 +1300,16 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                 </div>
 
                 <div className="space-y-2 pt-2">
-                  <h3 className="text-sm font-bold text-[#1F1612]">Log Kehadiran Per Sesi</h3>
+                  <h3 className="text-sm font-bold text-[#1F1612]">Log Jam Datang & Pulang</h3>
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm text-left border-collapse">
                       <thead>
                         <tr className="bg-[#FAF8F6] border-y border-[#E5DBD5] text-xs font-semibold text-[#62260a]">
                           <th className="px-3 py-2.5">Tanggal</th>
-                          <th className="px-3 py-2.5">Pendidik</th>
+                          <th className="px-3 py-2.5">Instruktur</th>
                           <th className="px-3 py-2.5">Sesi</th>
-                          <th className="px-3 py-2.5">Masuk</th>
-                          <th className="px-3 py-2.5">Pulang</th>
+                          <th className="px-3 py-2.5">Jam Datang</th>
+                          <th className="px-3 py-2.5">Jam Pulang</th>
                           <th className="px-3 py-2.5">Durasi</th>
                           <th className="px-3 py-2.5">Status</th>
                           <th className="px-3 py-2.5">Keterangan</th>
@@ -1249,39 +1319,44 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                         {detailRows.length === 0 ? (
                           <tr>
                             <td colSpan={8} className="px-3 py-6 text-center text-[#6B584E]">
-                              Belum ada riwayat absensi pendidik pada rentang tanggal ini.
+                              Belum ada riwayat absensi instruktur pada rentang tanggal ini.
                             </td>
                           </tr>
                         ) : (
-                          detailRows.map((d) => (
-                            <tr key={d.idAbsensi}>
-                              <td className="px-3 py-2.5 font-mono tabular-nums text-xs">
-                                {d.tanggal}
-                              </td>
-                              <td className="px-3 py-2.5">
-                                <span className="font-medium text-[#1F1612]">{d.namaLengkap}</span>
-                                <span className="ml-1.5 text-xs font-mono text-[#6B584E]">
-                                  ({d.kodePendidik})
-                                </span>
-                              </td>
-                              <td className="px-3 py-2.5 text-xs">{d.namaSesi}</td>
-                              <td className="px-3 py-2.5 font-mono tabular-nums text-xs text-[#15803D]">
-                                {d.jamMasuk || '—'}
-                              </td>
-                              <td className="px-3 py-2.5 font-mono tabular-nums text-xs text-[#62260a]">
-                                {d.jamPulang || '—'}
-                              </td>
-                              <td className="px-3 py-2.5 font-mono tabular-nums text-xs">
-                                {formatDurationLabel(d.durasiMenit)}
-                              </td>
-                              <td className={`px-3 py-2.5 text-xs font-semibold ${statusTextColor(d.statusKehadiran)}`}>
-                                {d.statusKehadiran}
-                              </td>
-                              <td className="px-3 py-2.5 text-xs text-[#6B584E]">
-                                {d.keterangan || '—'}
-                              </td>
-                            </tr>
-                          ))
+                          detailRows.map((d) => {
+                            const recSession = resolveEducatorRecordSession(d);
+                            return (
+                              <tr key={d.idAbsensi}>
+                                <td className="px-3 py-2.5 font-mono tabular-nums text-xs">
+                                  {d.tanggal}
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <span className="font-medium text-[#1F1612]">{d.namaLengkap}</span>
+                                  <span className="ml-1.5 text-xs font-mono text-[#6B584E]">
+                                    ({d.kodePendidik})
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2.5 text-xs font-semibold text-[#62260a] whitespace-nowrap">
+                                  {recSession ? recSession.namaSesi : d.namaSesi || '—'}
+                                </td>
+                                <td className="px-3 py-2.5 font-mono tabular-nums text-xs text-[#15803D]">
+                                  {d.jamMasuk || '—'}
+                                </td>
+                                <td className="px-3 py-2.5 font-mono tabular-nums text-xs text-[#62260a]">
+                                  {d.jamPulang || '—'}
+                                </td>
+                                <td className="px-3 py-2.5 font-mono tabular-nums text-xs">
+                                  {formatDurationLabel(d.durasiMenit)}
+                                </td>
+                                <td className={`px-3 py-2.5 text-xs font-semibold ${statusTextColor(d.statusKehadiran)}`}>
+                                  {d.statusKehadiran}
+                                </td>
+                                <td className="px-3 py-2.5 text-xs text-[#6B584E]">
+                                  {d.keterangan || '—'}
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
@@ -1342,28 +1417,53 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                   {manualModal.educator.namaLengkap}
                 </div>
                 <div className="mt-0.5 font-mono text-[#6B584E]">
-                  {manualModal.educator.kodePendidik} · {manualModal.session.namaSesi} · {attDate}
+                  {manualModal.educator.kodePendidik} · {manualModal.educator.jabatan} · {attDate}
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="ed-manual-status"
-                  className="block text-xs font-semibold text-[#1F1612] mb-1"
-                >
-                  Status Kehadiran
-                </label>
-                <select
-                  id="ed-manual-status"
-                  value={manualStatus}
-                  onChange={(e) => setManualStatus(e.target.value as AttendanceStatus)}
-                  className="w-full px-3.5 py-2 text-sm border border-[#D8CAC2] rounded-lg bg-white focus:outline-none focus:border-[#62260a]"
-                >
-                  <option value="Hadir">Hadir</option>
-                  <option value="Sakit">Sakit</option>
-                  <option value="Izin">Izin</option>
-                  <option value="Tanpa Keterangan">Tanpa Keterangan</option>
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="ed-manual-session"
+                    className="block text-xs font-semibold text-[#1F1612] mb-1"
+                  >
+                    Sesi Waktu
+                  </label>
+                  <select
+                    id="ed-manual-session"
+                    value={manualSessionId}
+                    onChange={(e) =>
+                      setManualSessionId(e.target.value as 'PAGI' | 'SIANG' | 'MALAM')
+                    }
+                    className="w-full px-3 py-2 text-sm border border-[#D8CAC2] rounded-lg bg-white focus:outline-none focus:border-[#62260a]"
+                  >
+                    {EDUCATOR_SESSIONS.map((s) => (
+                      <option key={s.idSesi} value={s.idSesi}>
+                        {s.namaSesi} ({s.jamMulai}–{s.jamSelesai})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="ed-manual-status"
+                    className="block text-xs font-semibold text-[#1F1612] mb-1"
+                  >
+                    Status Kehadiran
+                  </label>
+                  <select
+                    id="ed-manual-status"
+                    value={manualStatus}
+                    onChange={(e) => setManualStatus(e.target.value as AttendanceStatus)}
+                    className="w-full px-3 py-2 text-sm border border-[#D8CAC2] rounded-lg bg-white focus:outline-none focus:border-[#62260a]"
+                  >
+                    <option value="Hadir">Hadir</option>
+                    <option value="Sakit">Sakit</option>
+                    <option value="Izin">Izin</option>
+                    <option value="Tanpa Keterangan">Tanpa Keterangan</option>
+                  </select>
+                </div>
               </div>
 
               {manualStatus === 'Hadir' && (
@@ -1373,7 +1473,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                       htmlFor="ed-manual-in"
                       className="block text-xs font-semibold text-[#1F1612] mb-1"
                     >
-                      Jam Masuk (HH:mm)
+                      Jam Datang (HH:mm)
                     </label>
                     <input
                       id="ed-manual-in"
@@ -1389,14 +1489,14 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                       htmlFor="ed-manual-out"
                       className="block text-xs font-semibold text-[#1F1612] mb-1"
                     >
-                      Jam Pulang (HH:mm)
+                      Jam Pulang (opsional)
                     </label>
                     <input
                       id="ed-manual-out"
                       type="text"
                       value={manualPulang}
                       onChange={(e) => setManualPulang(e.target.value)}
-                      placeholder="10:00"
+                      placeholder="17:00"
                       className="w-full px-3 py-2 text-sm font-mono border border-[#D8CAC2] rounded-lg focus:outline-none focus:border-[#62260a]"
                     />
                   </div>

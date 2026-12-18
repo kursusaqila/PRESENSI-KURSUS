@@ -9,6 +9,7 @@ import type {
   Student,
 } from '../types/index.ts';
 import {
+  EDUCATOR_SESSIONS,
   buildAttendanceLookupKey,
   buildDailyReport,
   buildEducatorReport,
@@ -20,11 +21,15 @@ import {
   findActiveSessionAtTime,
   findEndedSessionsToNotify,
   formatDurationLabel,
+  formatEducatorSessionIds,
+  getEducatorSessionById,
   isCourseWeekday,
   isValidEducatorCode,
   isValidNis,
   normalizeEducatorJabatan,
+  normalizeEducatorSessionIds,
   normalizeNisInput,
+  resolveEducatorTimeSession,
 } from './attendanceLogic.ts';
 
 const SAMPLE_SESSIONS: Session[] = [
@@ -309,7 +314,7 @@ test('computes educator session duration, validates NAI.0000.00.00 & jabatan, an
       kodePendidik: 'NAI.2026.01.01',
       namaLengkap: 'Siti Rahmah, S.Pd',
       jabatan: 'Instruktur Utama',
-      sesiIds: ['SESI-1', 'SESI-2'],
+      sesiIds: ['PAGI', 'SIANG'],
       nomorHp: '0812',
       fotoUrl: '',
       status: 'Aktif',
@@ -325,11 +330,11 @@ test('computes educator session duration, validates NAI.0000.00.00 & jabatan, an
       kodePendidik: 'NAI.2026.01.01',
       namaLengkap: 'Siti Rahmah, S.Pd',
       jabatan: 'Instruktur Utama',
-      idSesi: 'SESI-1',
-      namaSesi: 'Sesi 1',
-      jamMasuk: '07:55:00',
-      jamPulang: '10:05:00',
-      durasiMenit: 130,
+      idSesi: 'PAGI',
+      namaSesi: 'Pagi',
+      jamMasuk: '08:05:00',
+      jamPulang: '11:55:00',
+      durasiMenit: 230,
       statusKehadiran: 'Hadir',
       keterangan: '',
       createdAt: '',
@@ -342,8 +347,8 @@ test('computes educator session duration, validates NAI.0000.00.00 & jabatan, an
       kodePendidik: 'NAI.2026.01.01',
       namaLengkap: 'Siti Rahmah, S.Pd',
       jabatan: 'Instruktur Utama',
-      idSesi: 'SESI-2',
-      namaSesi: 'Sesi 2',
+      idSesi: 'SIANG',
+      namaSesi: 'Siang',
       jamMasuk: '',
       jamPulang: '',
       durasiMenit: 0,
@@ -362,9 +367,43 @@ test('computes educator session duration, validates NAI.0000.00.00 & jabatan, an
     '2026-12-31',
   );
   assert.equal(report.summaryRows.length, 1);
+  assert.equal(report.summaryRows[0].sesiLabels, 'Pagi, Siang');
   assert.equal(report.summaryRows[0].totalHadir, 1);
   assert.equal(report.summaryRows[0].totalIzin, 1);
-  assert.equal(report.summaryRows[0].totalMenitMengajar, 130);
+  assert.equal(report.summaryRows[0].totalMenitMengajar, 230);
   assert.equal(report.summaryRows[0].persentaseKehadiran, 50);
   assert.equal(report.detailRows.length, 2);
+
+  // Filter strictly by PAGI
+  const pagiReport = buildEducatorReport(
+    educators,
+    SAMPLE_SESSIONS,
+    eduRecords,
+    '2026-12-01',
+    '2026-12-31',
+    'ALL',
+    'PAGI',
+  );
+  assert.equal(pagiReport.detailRows.length, 1);
+  assert.equal(pagiReport.detailRows[0].namaSesi, 'Pagi');
+});
+
+test('divides educator schedule into 3 time sessions (Pagi 08:00-12:00, Siang 13:00-17:00, Malam 19:00-21:00)', () => {
+  assert.equal(EDUCATOR_SESSIONS.length, 3);
+  assert.deepEqual(
+    EDUCATOR_SESSIONS.map((s) => `${s.idSesi}:${s.jamMulai}-${s.jamSelesai}`),
+    ['PAGI:08:00-12:00', 'SIANG:13:00-17:00', 'MALAM:19:00-21:00'],
+  );
+
+  assert.equal(resolveEducatorTimeSession('08:00').idSesi, 'PAGI');
+  assert.equal(resolveEducatorTimeSession('12:00').idSesi, 'PAGI');
+  assert.equal(resolveEducatorTimeSession('13:00').idSesi, 'SIANG');
+  assert.equal(resolveEducatorTimeSession('17:00').idSesi, 'SIANG');
+  assert.equal(resolveEducatorTimeSession('19:00').idSesi, 'MALAM');
+  assert.equal(resolveEducatorTimeSession('21:00').idSesi, 'MALAM');
+
+  assert.equal(getEducatorSessionById('pagi')?.namaSesi, 'Pagi');
+  assert.equal(getEducatorSessionById('SESI-4')?.idSesi, 'SIANG');
+  assert.deepEqual(normalizeEducatorSessionIds(['SESI-1', 'SESI-2', 'MALAM']), ['PAGI', 'MALAM']);
+  assert.equal(formatEducatorSessionIds(['PAGI', 'MALAM']), 'Pagi, Malam');
 });

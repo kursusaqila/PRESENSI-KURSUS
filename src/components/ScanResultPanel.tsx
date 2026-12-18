@@ -168,13 +168,19 @@ export const ScanResultPanel: React.FC<ScanResultPanelProps> = ({ result, proces
                 <div className="text-xs text-[#6B584E] truncate">{result.educator.jabatan}</div>
               </div>
               <div>
-                <div className="text-xs text-[#6B584E]">Sesi Mengajar</div>
+                <div className="text-xs text-[#6B584E]">Sesi · Status</div>
                 <div className="text-base font-semibold text-[#1F1612]">
-                  {result.session?.namaSesi ?? result.educator.sesiIds[0] ?? '—'}
+                  {result.session?.namaSesi ? `${result.session.namaSesi} · ` : ''}
+                  {isSuccess ? 'Datang' : isDuplicate ? 'Sudah Datang' : 'Presensi'}
                 </div>
+                {result.session?.jamMulai && result.session?.jamSelesai && (
+                  <div className="text-xs font-mono text-[#6B584E] tabular-nums">
+                    {result.session.jamMulai}–{result.session.jamSelesai} WITA
+                  </div>
+                )}
               </div>
               <div>
-                <div className="text-xs text-[#6B584E]">Jam Masuk</div>
+                <div className="text-xs text-[#6B584E]">Jam Datang</div>
                 <div className="text-base font-mono font-semibold text-[#1F1612] tabular-nums">
                   {result.record ? `${result.record.waktuScan} WITA` : '—'}
                 </div>

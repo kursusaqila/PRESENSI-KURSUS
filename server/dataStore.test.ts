@@ -282,64 +282,70 @@ test('educators CRUD, per-session check-in/out, quick scan, manual override, and
     /Jabatan pendidik/,
   );
 
+  // Educator uses 3 sessions: PAGI, SIANG, MALAM
   const createdEdu = await dataStore.createEducator({
     kodePendidik: 'NAI.2026.01.99',
     namaLengkap: 'Ustadz Ahmad Fauzi',
     jabatan: 'Instruktur Utama',
-    sesiIds: ['SESI-1', 'SESI-3'],
+    sesiIds: ['PAGI', 'MALAM'],
     nomorHp: '0812555666',
     status: 'Aktif',
   });
   assert.equal(createdEdu.kodePendidik, 'NAI.2026.01.99');
-  assert.deepEqual(createdEdu.sesiIds, ['SESI-1', 'SESI-3']);
+  assert.deepEqual(createdEdu.sesiIds, ['PAGI', 'MALAM']);
 
-  // Quick scan 1 -> Check-in on assigned SESI-1
+  // Quick scan 1 -> Check-in (Datang) under PAGI
   const scanIn = await dataStore.quickScanEducatorCode({
     kodePendidik: 'NAI.2026.01.99',
-    idSesi: 'SESI-1',
+    idSesi: 'PAGI',
     tanggal: '2026-12-15',
   });
   assert.equal(scanIn.action, 'masuk');
+  assert.equal(scanIn.record.idSesi, 'PAGI');
+  assert.equal(scanIn.record.namaSesi, 'Pagi');
   assert.ok(scanIn.record.jamMasuk);
   assert.equal(scanIn.record.jamPulang, '');
 
-  // Quick scan 2 -> Check-out on SESI-1
+  // Quick scan 2 -> Check-out (Pulang)
   const scanOut = await dataStore.quickScanEducatorCode({
     kodePendidik: 'NAI.2026.01.99',
-    idSesi: 'SESI-1',
     tanggal: '2026-12-15',
   });
   assert.equal(scanOut.action, 'pulang');
   assert.ok(scanOut.record.jamPulang);
 
-  // Quick scan 3 -> Educator returns later (e.g. evening shift) on same day & session -> new check-in!
+  // Quick scan 3 -> Educator returns later ("turun lagi") in MALAM -> new check-in!
   const scanInAgain = await dataStore.quickScanEducatorCode({
     kodePendidik: 'NAI.2026.01.99',
-    idSesi: 'SESI-1',
+    idSesi: 'MALAM',
     tanggal: '2026-12-15',
   });
   assert.equal(scanInAgain.action, 'masuk');
+  assert.equal(scanInAgain.record.idSesi, 'MALAM');
+  assert.equal(scanInAgain.record.namaSesi, 'Malam');
   assert.notEqual(scanInAgain.record.idAbsensi, scanOut.record.idAbsensi);
 
   const scanOutAgain = await dataStore.quickScanEducatorCode({
     kodePendidik: 'NAI.2026.01.99',
-    idSesi: 'SESI-1',
     tanggal: '2026-12-15',
   });
   assert.equal(scanOutAgain.action, 'pulang');
 
-  // Manual Izin for SESI-3 on same date
+  // Manual Izin on same date under SIANG (createNew=true)
   const manualIzin = await dataStore.recordManualEducatorAttendance({
+    createNew: true,
     tanggal: '2026-12-15',
     educatorId: createdEdu.id,
-    idSesi: 'SESI-3',
+    idSesi: 'SIANG',
     statusKehadiran: 'Izin',
     keterangan: 'Pelatihan eksternal',
   });
+  assert.equal(manualIzin.idSesi, 'SIANG');
+  assert.equal(manualIzin.namaSesi, 'Siang');
   assert.equal(manualIzin.statusKehadiran, 'Izin');
   assert.equal(manualIzin.durasiMenit, 0);
 
-  // Report includes all 3 records (2 completed shifts on SESI-1 + 1 Izin on SESI-3) for NAI.2026.01.99
+  // Report includes all 3 records (Pagi, Malam, Siang) and supports session filter
   const report = await dataStore.getEducatorReports({
     startDate: '2026-12-15',
     endDate: '2026-12-15',
@@ -347,25 +353,35 @@ test('educators CRUD, per-session check-in/out, quick scan, manual override, and
   });
   assert.equal(report.summaryRows.length, 1);
   assert.equal(report.summaryRows[0].totalHadir, 2);
+  assert.equal(report.summaryRows[0].totalHariHadir, 1);
   assert.equal(report.summaryRows[0].totalIzin, 1);
   assert.equal(report.detailRows.length, 3);
+
+  const malamReport = await dataStore.getEducatorReports({
+    startDate: '2026-12-15',
+    endDate: '2026-12-15',
+    educatorId: createdEdu.id,
+    sesiId: 'MALAM',
+  });
+  assert.equal(malamReport.detailRows.length, 1);
+  assert.equal(malamReport.detailRows[0].namaSesi, 'Malam');
 
   // Delete educator cleans up all 3 attendance records
   const delEdu = await dataStore.deleteEducator(createdEdu.id);
   assert.equal(delEdu.removedAttendanceCount, 3);
 });
 
-test('dashboard scanAttendance checks in educator with photo, blocks auto-checkout, and allows new shift after manual Pulang', async () => {
+test('dashboard scanAttendance checks in educator with photo, prevents duplicate across sessions while open, and allows Datang Lagi after manual Pulang', async () => {
   const edu = await dataStore.createEducator({
     kodePendidik: 'NAI.2026.01.77',
     namaLengkap: 'Ibu Siti Rahmawati',
     jabatan: 'Instruktur Pendamping',
-    sesiIds: ['SESI-1', 'SESI-4'],
+    sesiIds: [],
     fotoUrl: '/assets/aistudio/LOGO_5ccaf27f.jpg',
     status: 'Aktif',
   });
 
-  // 1. Scan NAI.2026.01.77 via Dashboard scanner -> Check-in BERHASIL_ABSEN with photo
+  // 1. Scan NAI.2026.01.77 via Dashboard scanner -> Check-in BERHASIL_ABSEN with photo & Pagi/Siang/Malam session
   const scan1 = await dataStore.scanAttendance({
     nis: 'nai.2026.01.77',
     idempotencyKey: 'edu-dash-1',
@@ -377,7 +393,8 @@ test('dashboard scanAttendance checks in educator with photo, blocks auto-checko
   assert.equal(scan1.body.subjectType, 'educator');
   assert.equal(scan1.body.educator?.kodePendidik, 'NAI.2026.01.77');
   assert.equal(scan1.body.educator?.fotoUrl, '/assets/aistudio/LOGO_5ccaf27f.jpg');
-  assert.equal(scan1.body.record?.idSesi, 'SESI-1');
+  assert.ok(['PAGI', 'SIANG', 'MALAM'].includes(scan1.body.session?.idSesi ?? ''));
+  assert.ok((scan1.body.record?.namaSesi ?? '').endsWith('Datang'));
 
   // Appears in Dashboard hadirHariIniList with photo
   const dash1 = await dataStore.getDashboardData();
@@ -386,12 +403,13 @@ test('dashboard scanAttendance checks in educator with photo, blocks auto-checko
   assert.equal(inList.subjectType, 'educator');
   assert.equal(inList.fotoUrl, '/assets/aistudio/LOGO_5ccaf27f.jpg');
   assert.equal(inList.jabatan, 'Instruktur Pendamping');
+  assert.ok(inList.namaSesi.endsWith('Datang'));
 
-  // 2. Scan NAI.2026.01.77 again on Dashboard while shift is open -> must NOT auto check-out!
+  // 2. Scan NAI.2026.01.77 again on Dashboard even under a DIFFERENT session while shift is open -> SUDAH_ABSEN!
   const scan2 = await dataStore.scanAttendance({
     nis: 'NAI.2026.01.77',
     idempotencyKey: 'edu-dash-2',
-    sessionIdOverride: 'SESI-1',
+    sessionIdOverride: 'SESI-2',
   });
   assert.equal(scan2.statusHttp, 200);
   assert.equal(scan2.body.ok, false);
@@ -400,9 +418,7 @@ test('dashboard scanAttendance checks in educator with photo, blocks auto-checko
 
   // Verify Jam Pulang is still empty
   const eduDayBefore = await dataStore.getEducatorAttendanceByDate(dash1.tanggal);
-  const shift1 = eduDayBefore.records.find(
-    (r) => r.educatorId === edu.id && r.idSesi === 'SESI-1',
-  );
+  const shift1 = eduDayBefore.records.find((r) => r.educatorId === edu.id);
   assert.ok(shift1);
   assert.equal(shift1.jamPulang, '');
 
@@ -410,12 +426,11 @@ test('dashboard scanAttendance checks in educator with photo, blocks auto-checko
   await dataStore.checkInOutEducator({
     action: 'pulang',
     educatorId: edu.id,
-    idSesi: 'SESI-1',
     idAbsensi: shift1.idAbsensi,
     tanggal: dash1.tanggal,
   });
 
-  // 4. Scan NAI.2026.01.77 again on Dashboard after manual Pulang -> starts a new Check-In!
+  // 4. Scan NAI.2026.01.77 again on Dashboard after manual Pulang -> starts a new Check-In ("turun lagi")!
   const scan3 = await dataStore.scanAttendance({
     nis: 'NAI.2026.01.77',
     idempotencyKey: 'edu-dash-3',

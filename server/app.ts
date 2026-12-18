@@ -632,7 +632,7 @@ export function createApiApp(): Express {
       const record = await dataStore.checkInOutEducator({
         action,
         educatorId: String(req.body?.educatorId ?? ''),
-        idSesi: String(req.body?.idSesi ?? ''),
+        idSesi: req.body?.idSesi ? String(req.body.idSesi) : undefined,
         idAbsensi: req.body?.idAbsensi ? String(req.body.idAbsensi) : undefined,
         tanggal: req.body?.tanggal ? String(req.body.tanggal) : undefined,
         keterangan: req.body?.keterangan !== undefined ? String(req.body.keterangan) : undefined,

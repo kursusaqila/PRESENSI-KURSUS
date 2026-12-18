@@ -20,6 +20,75 @@ export const EDUCATOR_JABATAN_OPTIONS = [
   'Internship',
 ] as const;
 
+export interface EducatorTimeSession {
+  idSesi: 'PAGI' | 'SIANG' | 'MALAM';
+  namaSesi: 'Pagi' | 'Siang' | 'Malam';
+  jamMulai: string;
+  jamSelesai: string;
+}
+
+export const EDUCATOR_SESSIONS: readonly EducatorTimeSession[] = [
+  { idSesi: 'PAGI', namaSesi: 'Pagi', jamMulai: '08:00', jamSelesai: '12:00' },
+  { idSesi: 'SIANG', namaSesi: 'Siang', jamMulai: '13:00', jamSelesai: '17:00' },
+  { idSesi: 'MALAM', namaSesi: 'Malam', jamMulai: '19:00', jamSelesai: '21:00' },
+] as const;
+
+export function getEducatorSessionById(rawId?: string): EducatorTimeSession | null {
+  const normalized = (rawId ?? '').trim().toUpperCase();
+  if (!normalized) return null;
+  if (normalized === 'PAGI' || normalized === 'SESI-1' || normalized === 'SESI-2') {
+    return EDUCATOR_SESSIONS[0];
+  }
+  if (normalized === 'SIANG' || normalized === 'SESI-3' || normalized === 'SESI-4') {
+    return EDUCATOR_SESSIONS[1];
+  }
+  if (normalized === 'MALAM' || normalized === 'SESI-5') {
+    return EDUCATOR_SESSIONS[2];
+  }
+  return null;
+}
+
+export function normalizeEducatorSessionIds(ids: string[]): Array<'PAGI' | 'SIANG' | 'MALAM'> {
+  const result: Array<'PAGI' | 'SIANG' | 'MALAM'> = [];
+  for (const raw of ids) {
+    const mapped = getEducatorSessionById(raw);
+    if (mapped && !result.includes(mapped.idSesi)) {
+      result.push(mapped.idSesi);
+    }
+  }
+  return result;
+}
+
+export function formatEducatorSessionIds(ids: string[]): string {
+  const normalized = normalizeEducatorSessionIds(ids);
+  if (normalized.length === 0) return '—';
+  return normalized
+    .map((id) => getEducatorSessionById(id)?.namaSesi ?? id)
+    .join(', ');
+}
+
+export function resolveEducatorTimeSession(timeStr: string): EducatorTimeSession {
+  const cleaned = timeStr.replace(/\./g, ':').trim();
+  const match = /^(\d{1,2}):(\d{2})/.exec(cleaned);
+  if (!match) return EDUCATOR_SESSIONS[0];
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return EDUCATOR_SESSIONS[0];
+  const totalMinutes = hours * 60 + minutes;
+  if (totalMinutes < 12 * 60 + 30) return EDUCATOR_SESSIONS[0]; // Pagi 08:00–12:00 (including early/transition)
+  if (totalMinutes < 18 * 60) return EDUCATOR_SESSIONS[1]; // Siang 13:00–17:00
+  return EDUCATOR_SESSIONS[2]; // Malam 19:00–21:00
+}
+
+export function resolveEducatorRecordSession(
+  record: Pick<EducatorAttendanceRecord, 'idSesi' | 'namaSesi' | 'jamMasuk'>,
+): EducatorTimeSession | null {
+  const byId = getEducatorSessionById(record.idSesi) ?? getEducatorSessionById(record.namaSesi);
+  if (byId) return byId;
+  if (record.jamMasuk) return resolveEducatorTimeSession(record.jamMasuk);
+  return null;
+}
+
 export function normalizeNisInput(raw: string): string {
   return raw.replace(/[\r\n\t\s]+/g, '').trim();
 }
@@ -474,7 +543,7 @@ export function formatDurationLabel(minutes: number): string {
 
 export function buildEducatorReport(
   educators: Educator[],
-  sessions: Session[],
+  _sessions: Session[],
   records: EducatorAttendanceRecord[],
   startDate: string,
   endDate: string,
@@ -484,13 +553,31 @@ export function buildEducatorReport(
   summaryRows: EducatorReportSummaryRow[];
   detailRows: EducatorAttendanceRecord[];
 } {
-  const sessionMap = new Map(sessions.map((s) => [s.idSesi, s.namaSesi]));
+  const targetSession = sesiIdFilter !== 'ALL' ? getEducatorSessionById(sesiIdFilter) : null;
+
   const filteredRecords = records
     .filter((r) => {
       if (r.tanggal < startDate || r.tanggal > endDate) return false;
       if (educatorIdFilter !== 'ALL' && r.educatorId !== educatorIdFilter) return false;
-      if (sesiIdFilter !== 'ALL' && r.idSesi !== sesiIdFilter) return false;
+      if (sesiIdFilter !== 'ALL') {
+        const recSession = resolveEducatorRecordSession(r);
+        if (targetSession) {
+          if (recSession?.idSesi !== targetSession.idSesi) return false;
+        } else if (r.idSesi !== sesiIdFilter) {
+          return false;
+        }
+      }
       return true;
+    })
+    .map((r) => {
+      const recSession = resolveEducatorRecordSession(r);
+      return recSession
+        ? {
+            ...r,
+            idSesi: recSession.idSesi,
+            namaSesi: recSession.namaSesi,
+          }
+        : r;
     })
     .sort((a, b) =>
       `${b.tanggal} ${b.jamMasuk || '00:00'}`.localeCompare(
@@ -498,15 +585,25 @@ export function buildEducatorReport(
       ),
     );
 
+  const educatorIdsWithRecords = new Set(filteredRecords.map((r) => r.educatorId));
   const targetEducators = educators.filter((e) => {
     if (educatorIdFilter !== 'ALL' && e.id !== educatorIdFilter) return false;
-    if (sesiIdFilter !== 'ALL' && !e.sesiIds.includes(sesiIdFilter)) return false;
+    if (sesiIdFilter !== 'ALL') {
+      if (educatorIdsWithRecords.has(e.id)) return true;
+      if (targetSession) {
+        return normalizeEducatorSessionIds(e.sesiIds).includes(targetSession.idSesi);
+      }
+      return e.sesiIds.includes(sesiIdFilter);
+    }
     return true;
   });
 
   const summaryRows: EducatorReportSummaryRow[] = targetEducators.map((ed) => {
     const edRecords = filteredRecords.filter((r) => r.educatorId === ed.id);
     const totalHadir = edRecords.filter((r) => r.statusKehadiran === 'Hadir').length;
+    const totalHariHadir = new Set(
+      edRecords.filter((r) => r.statusKehadiran === 'Hadir').map((r) => r.tanggal),
+    ).size;
     const totalSakit = edRecords.filter((r) => r.statusKehadiran === 'Sakit').length;
     const totalIzin = edRecords.filter((r) => r.statusKehadiran === 'Izin').length;
     const totalTanpaKeterangan = edRecords.filter(
@@ -526,8 +623,9 @@ export function buildEducatorReport(
       kodePendidik: ed.kodePendidik,
       namaLengkap: ed.namaLengkap,
       jabatan: ed.jabatan,
-      sesiLabels: ed.sesiIds.map((id) => sessionMap.get(id) ?? id).join(', '),
+      sesiLabels: formatEducatorSessionIds(ed.sesiIds),
       totalHadir,
+      totalHariHadir,
       totalSakit,
       totalIzin,
       totalTanpaKeterangan,

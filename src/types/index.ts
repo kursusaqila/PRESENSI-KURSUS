@@ -269,6 +269,7 @@ export interface EducatorReportSummaryRow {
   jabatan: string;
   sesiLabels: string;
   totalHadir: number;
+  totalHariHadir?: number;
   totalSakit: number;
   totalIzin: number;
   totalTanpaKeterangan: number;

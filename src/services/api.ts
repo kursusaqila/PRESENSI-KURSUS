@@ -344,7 +344,7 @@ export const api = {
   checkInOutEducator: (payload: {
     action: 'masuk' | 'pulang';
     educatorId: string;
-    idSesi: string;
+    idSesi?: string;
     idAbsensi?: string;
     tanggal?: string;
     keterangan?: string;
@@ -368,7 +368,7 @@ export const api = {
     createNew?: boolean;
     tanggal: string;
     educatorId: string;
-    idSesi: string;
+    idSesi?: string;
     statusKehadiran: AttendanceStatus;
     jamMasuk?: string;
     jamPulang?: string;

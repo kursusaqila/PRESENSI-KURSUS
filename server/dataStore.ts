@@ -26,12 +26,16 @@ import {
   computeSessionStats,
   findActiveSessionAtTime,
   findEndedSessionsToNotify,
+  getEducatorSessionById,
   isCourseWeekday,
   isValidEducatorCode,
   isValidNis,
   normalizeEducatorCodeInput,
   normalizeEducatorJabatan,
+  normalizeEducatorSessionIds,
   normalizeNisInput,
+  resolveEducatorRecordSession,
+  resolveEducatorTimeSession,
 } from '../src/utils/attendanceLogic.ts';
 import { isCloudinaryConfigured } from './cloudinary.ts';
 import { postgresClient } from './postgresClient.ts';
@@ -643,89 +647,58 @@ class AttendanceDataStore {
           };
         }
 
-        const override = params.sessionIdOverride?.trim();
-        let targetSession: Session | null = null;
-        if (override && override !== 'AUTO') {
-          targetSession = this.sessionsById.get(override) ?? null;
-        } else {
-          const activeNow = findActiveSessionAtTime(this.sessions, now.hhmm, 15);
-          if (
-            activeNow &&
-            (educator.sesiIds.length === 0 || educator.sesiIds.includes(activeNow.idSesi))
-          ) {
-            targetSession = activeNow;
-          } else {
-            const assignedSessions = educator.sesiIds
-              .map((sid) => this.sessionsById.get(sid))
-              .filter((s): s is Session => s !== undefined);
-            targetSession =
-              assignedSessions.find((s) => s.status === 'Aktif') ??
-              assignedSessions[0] ??
-              activeNow ??
-              this.sessions.find((s) => s.status === 'Aktif') ??
-              null;
-          }
-        }
-
-        if (!targetSession) {
+        const toDashboardEduRecord = (rec: EducatorAttendanceRecord): AttendanceRecord => {
+          const recSession = resolveEducatorRecordSession(rec);
+          const sessionPrefix = recSession ? `${recSession.namaSesi} · ` : '';
           return {
-            statusHttp: 409,
-            body: {
-              ok: false,
-              code: 'SESI_TIDAK_SESUAI',
-              message: 'BELUM ADA SESI KURSUS AKTIF.',
-              subMessage: 'Tambahkan atau aktifkan minimal satu sesi kursus terlebih dahulu.',
-              subjectType: 'educator',
-              educator: eduPayload,
-              latencyMs: Math.round(performance.now() - tStart),
-            },
+            idAbsensi: rec.idAbsensi,
+            tanggal: rec.tanggal,
+            waktuScan: rec.jamMasuk,
+            nis: educator.kodePendidik,
+            namaLengkap: educator.namaLengkap,
+            idSesi: recSession?.idSesi ?? rec.idSesi,
+            namaSesi: rec.jamPulang
+              ? `${sessionPrefix}Pulang ${rec.jamPulang.slice(0, 5)}`
+              : `${sessionPrefix}Datang`,
+            statusKehadiran: 'Hadir',
+            keterangan: rec.keterangan,
+            createdAt: rec.createdAt,
+            fotoUrl: educator.fotoUrl,
+            subjectType: 'educator',
+            jabatan: educator.jabatan,
           };
-        }
+        };
 
-        const toDashboardEduRecord = (rec: EducatorAttendanceRecord): AttendanceRecord => ({
-          idAbsensi: rec.idAbsensi,
-          tanggal: rec.tanggal,
-          waktuScan: rec.jamMasuk,
-          nis: educator.kodePendidik,
-          namaLengkap: educator.namaLengkap,
-          idSesi: rec.idSesi,
-          namaSesi: rec.namaSesi,
-          statusKehadiran: 'Hadir',
-          keterangan: rec.keterangan,
-          createdAt: rec.createdAt,
-          fotoUrl: educator.fotoUrl,
-          subjectType: 'educator',
-          jabatan: educator.jabatan,
-        });
-
-        // Dashboard scan is strictly Check-In ONLY; Jam Pulang is recorded manually in Tim Pendidik
+        // Dashboard scan is strictly Check-In (Datang) ONLY; Jam Pulang is recorded manually in Tim Pendidik.
+        // Once Pulang is recorded, scanning again on the same day opens a new arrival shift ("turun lagi").
         const openShift = [...this.educatorAttendance]
           .reverse()
           .find(
             (r) =>
               r.tanggal === now.tanggal &&
               r.educatorId === educator.id &&
-              r.idSesi === targetSession.idSesi &&
               r.statusKehadiran === 'Hadir' &&
               Boolean(r.jamMasuk) &&
               !r.jamPulang,
           );
 
         if (openShift) {
+          const openSession =
+            resolveEducatorRecordSession(openShift) ?? resolveEducatorTimeSession(now.hhmm);
           return {
             statusHttp: 200,
             body: {
               ok: false,
               code: 'SUDAH_ABSEN',
-              message: 'PENDIDIK SUDAH SCAN MASUK.',
-              subMessage: `Jam Masuk tercatat pukul ${openShift.jamMasuk} WITA (${targetSession.namaSesi}). Catat Jam Pulang secara manual di menu Tim Pendidik.`,
+              message: 'PENDIDIK SUDAH SCAN DATANG.',
+              subMessage: `Jam Datang (${openSession.namaSesi}) tercatat pukul ${openShift.jamMasuk} WITA. Catat Jam Pulang secara manual di menu Tim Pendidik sebelum datang lagi.`,
               subjectType: 'educator',
               educator: eduPayload,
               session: {
-                idSesi: targetSession.idSesi,
-                namaSesi: targetSession.namaSesi,
-                jamMulai: targetSession.jamMulai,
-                jamSelesai: targetSession.jamSelesai,
+                idSesi: openSession.idSesi,
+                namaSesi: openSession.namaSesi,
+                jamMulai: openSession.jamMulai,
+                jamSelesai: openSession.jamSelesai,
               },
               record: toDashboardEduRecord(openShift),
               latencyMs: Math.round(performance.now() - tStart),
@@ -737,21 +710,22 @@ class AttendanceDataStore {
           const eduRec = await this.checkInOutEducator({
             action: 'masuk',
             educatorId: educator.id,
-            idSesi: targetSession.idSesi,
             tanggal: now.tanggal,
           });
+          const eduSession =
+            resolveEducatorRecordSession(eduRec) ?? resolveEducatorTimeSession(now.hhmm);
           const result: ScanResponse = {
             ok: true,
             code: 'BERHASIL_ABSEN',
-            message: 'PRESENSI MASUK PENDIDIK BERHASIL',
+            message: 'PRESENSI DATANG PENDIDIK BERHASIL',
             subMessage: 'SELAMAT DATANG — SELAMAT BERTUGAS DI LKP AQILA SA-IJAAN',
             subjectType: 'educator',
             educator: eduPayload,
             session: {
-              idSesi: targetSession.idSesi,
-              namaSesi: targetSession.namaSesi,
-              jamMulai: targetSession.jamMulai,
-              jamSelesai: targetSession.jamSelesai,
+              idSesi: eduSession.idSesi,
+              namaSesi: eduSession.namaSesi,
+              jamMulai: eduSession.jamMulai,
+              jamSelesai: eduSession.jamSelesai,
             },
             record: toDashboardEduRecord(eduRec),
             latencyMs: Math.round(performance.now() - tStart),
@@ -1057,14 +1031,18 @@ class AttendanceDataStore {
       .filter((r) => r.tanggal === now.tanggal && r.statusKehadiran === 'Hadir' && Boolean(r.jamMasuk))
       .map((r) => {
         const edu = this.educatorsById.get(r.educatorId);
+        const recSession = resolveEducatorRecordSession(r);
+        const sessionPrefix = recSession ? `${recSession.namaSesi} · ` : '';
         return {
           idAbsensi: r.idAbsensi,
           tanggal: r.tanggal,
           waktuScan: r.jamMasuk,
           nis: edu?.kodePendidik ?? r.kodePendidik,
           namaLengkap: edu?.namaLengkap ?? r.namaLengkap,
-          idSesi: r.idSesi,
-          namaSesi: this.sessionsById.get(r.idSesi)?.namaSesi ?? r.namaSesi,
+          idSesi: recSession?.idSesi ?? r.idSesi,
+          namaSesi: r.jamPulang
+            ? `${sessionPrefix}Pulang ${r.jamPulang.slice(0, 5)}`
+            : `${sessionPrefix}Datang`,
           statusKehadiran: 'Hadir' as const,
           keterangan: r.keterangan,
           createdAt: r.createdAt,
@@ -2186,8 +2164,7 @@ class AttendanceDataStore {
   }
 
   private filterValidSessionIds(sesiIds: string[]): string[] {
-    const unique = Array.from(new Set(sesiIds.map((s) => s.trim()).filter((s) => this.sessionsById.has(s))));
-    return unique;
+    return normalizeEducatorSessionIds(sesiIds);
   }
 
   async getEducators(): Promise<Educator[]> {
@@ -2222,9 +2199,6 @@ class AttendanceDataStore {
     }
 
     const sesiIds = this.filterValidSessionIds(Array.isArray(input.sesiIds) ? input.sesiIds : []);
-    if (sesiIds.length === 0) {
-      throw new Error('Pilih minimal satu sesi jadwal mengajar.');
-    }
 
     const now = getWitaNowParts();
     const educator: Educator = {
@@ -2308,9 +2282,6 @@ class AttendanceDataStore {
       patch.sesiIds !== undefined
         ? this.filterValidSessionIds(patch.sesiIds)
         : current.sesiIds;
-    if (nextSesiIds.length === 0) {
-      throw new Error('Pilih minimal satu sesi jadwal mengajar.');
-    }
 
     const now = getWitaNowParts();
     const updated: Educator = {
@@ -2453,7 +2424,7 @@ class AttendanceDataStore {
       date: targetDate,
       isWeekday: isCourseWeekday(targetDate),
       holiday,
-      educators: this.educators.filter((e) => e.status === 'Aktif'),
+      educators: [...this.educators].sort((a, b) => a.kodePendidik.localeCompare(b.kodePendidik)),
       sessions: this.sessions,
       activeSession: findActiveSessionAtTime(this.sessions, now.hhmm, 15),
       records,
@@ -2511,7 +2482,7 @@ class AttendanceDataStore {
   async checkInOutEducator(input: {
     action: 'masuk' | 'pulang';
     educatorId: string;
-    idSesi: string;
+    idSesi?: string;
     idAbsensi?: string;
     tanggal?: string;
     keterangan?: string;
@@ -2526,13 +2497,15 @@ class AttendanceDataStore {
     const educator = this.educatorsById.get(input.educatorId);
     if (!educator) throw new Error('Data pendidik tidak ditemukan.');
 
-    const session = this.sessionsById.get(input.idSesi);
-    if (!session) throw new Error('Sesi kursus tidak valid.');
+    const requestedSession =
+      getEducatorSessionById(input.idSesi) ?? resolveEducatorTimeSession(now.hhmm);
+    const resolvedIdSesi = requestedSession.idSesi;
+    const resolvedNamaSesi = requestedSession.namaSesi;
 
-    const slotRecords = this.educatorAttendance.filter(
-      (r) => r.tanggal === tanggal && r.educatorId === educator.id && r.idSesi === session.idSesi,
+    const dayRecords = this.educatorAttendance.filter(
+      (r) => r.tanggal === tanggal && r.educatorId === educator.id,
     );
-    const openShift = [...slotRecords]
+    const openShift = [...dayRecords]
       .reverse()
       .find((r) => r.statusKehadiran === 'Hadir' && Boolean(r.jamMasuk) && !r.jamPulang);
 
@@ -2544,7 +2517,7 @@ class AttendanceDataStore {
         };
       }
 
-      const unpunchedAlpa = slotRecords.find(
+      const unpunchedAlpa = dayRecords.find(
         (r) => r.statusKehadiran === 'Tanpa Keterangan' && !r.jamMasuk && !r.jamPulang,
       );
       const record: EducatorAttendanceRecord = {
@@ -2556,8 +2529,8 @@ class AttendanceDataStore {
         kodePendidik: educator.kodePendidik,
         namaLengkap: educator.namaLengkap,
         jabatan: educator.jabatan,
-        idSesi: session.idSesi,
-        namaSesi: session.namaSesi,
+        idSesi: resolvedIdSesi,
+        namaSesi: resolvedNamaSesi,
         jamMasuk: now.waktu,
         jamPulang: '',
         durasiMenit: 0,
@@ -2571,11 +2544,11 @@ class AttendanceDataStore {
 
     // action === 'pulang'
     const targetOpen = input.idAbsensi
-      ? slotRecords.find((r) => r.idAbsensi === input.idAbsensi)
+      ? dayRecords.find((r) => r.idAbsensi === input.idAbsensi)
       : openShift;
     if (!targetOpen || !targetOpen.jamMasuk || targetOpen.statusKehadiran !== 'Hadir') {
       throw new Error(
-        `${educator.namaLengkap} belum memiliki catatan Jam Masuk yang belum pulang pada ${session.namaSesi}.`,
+        `${educator.namaLengkap} belum memiliki catatan Jam Datang yang belum pulang.`,
       );
     }
     const jamPulang = now.waktu;
@@ -2585,7 +2558,6 @@ class AttendanceDataStore {
       kodePendidik: educator.kodePendidik,
       namaLengkap: educator.namaLengkap,
       jabatan: educator.jabatan,
-      namaSesi: session.namaSesi,
       jamPulang,
       durasiMenit,
       statusKehadiran: 'Hadir',
@@ -2616,32 +2588,13 @@ class AttendanceDataStore {
         ? input.tanggal.trim()
         : now.tanggal;
 
-    let targetSesiId = input.idSesi && input.idSesi !== 'ALL' ? input.idSesi : '';
-    if (!targetSesiId) {
-      const current = findActiveSessionAtTime(this.sessions, now.hhmm, 15);
-      if (current && educator.sesiIds.includes(current.idSesi)) {
-        targetSesiId = current.idSesi;
-      } else {
-        targetSesiId = educator.sesiIds[0] ?? current?.idSesi ?? this.sessions[0]?.idSesi ?? '';
-      }
-    }
-
-    if (!targetSesiId || !this.sessionsById.has(targetSesiId)) {
-      throw new Error('Tidak ada sesi mengajar yang tersedia untuk pendidik ini.');
-    }
-    if (educator.sesiIds.length > 0 && !educator.sesiIds.includes(targetSesiId)) {
-      const sessName = this.sessionsById.get(targetSesiId)?.namaSesi ?? targetSesiId;
-      throw new Error(`${educator.namaLengkap} tidak terjadwal mengajar pada ${sessName}.`);
-    }
-
-    // Look for an open shift on the selected session (or any session if auto-mode)
+    // Look for any open arrival shift on this date (regardless of session)
     const openShift = [...this.educatorAttendance]
       .reverse()
       .find(
         (r) =>
           r.tanggal === tanggal &&
           r.educatorId === educator.id &&
-          r.idSesi === targetSesiId &&
           r.statusKehadiran === 'Hadir' &&
           Boolean(r.jamMasuk) &&
           !r.jamPulang,
@@ -2651,7 +2604,6 @@ class AttendanceDataStore {
       const rec = await this.checkInOutEducator({
         action: 'pulang',
         educatorId: educator.id,
-        idSesi: targetSesiId,
         idAbsensi: openShift.idAbsensi,
         tanggal,
       });
@@ -2661,7 +2613,7 @@ class AttendanceDataStore {
     const rec = await this.checkInOutEducator({
       action: 'masuk',
       educatorId: educator.id,
-      idSesi: targetSesiId,
+      idSesi: input.idSesi && input.idSesi !== 'ALL' ? input.idSesi : undefined,
       tanggal,
     });
     return { action: 'masuk', record: rec };
@@ -2672,7 +2624,7 @@ class AttendanceDataStore {
     createNew?: boolean;
     tanggal: string;
     educatorId: string;
-    idSesi: string;
+    idSesi?: string;
     statusKehadiran: AttendanceStatus;
     jamMasuk?: string;
     jamPulang?: string;
@@ -2685,8 +2637,8 @@ class AttendanceDataStore {
     }
     const educator = this.educatorsById.get(input.educatorId);
     if (!educator) throw new Error('Data pendidik tidak ditemukan.');
-    const session = this.sessionsById.get(input.idSesi);
-    if (!session) throw new Error('Sesi kursus tidak valid.');
+
+    const explicitSession = getEducatorSessionById(input.idSesi);
 
     const allowed: AttendanceStatus[] = ['Hadir', 'Sakit', 'Izin', 'Tanpa Keterangan'];
     if (!allowed.includes(input.statusKehadiran)) {
@@ -2699,7 +2651,7 @@ class AttendanceDataStore {
       : input.idAbsensi
         ? this.educatorAttendance.find((r) => r.idAbsensi === input.idAbsensi)
         : this.educatorAttendance.find(
-            (r) => r.tanggal === tanggal && r.educatorId === educator.id && r.idSesi === session.idSesi,
+            (r) => r.tanggal === tanggal && r.educatorId === educator.id,
           );
 
     const normalizeTime = (val?: string): string => {
@@ -2712,10 +2664,16 @@ class AttendanceDataStore {
 
     const isPresent = input.statusKehadiran === 'Hadir';
     const jamMasuk = isPresent
-      ? normalizeTime(input.jamMasuk) || existing?.jamMasuk || session.jamMulai + ':00'
+      ? normalizeTime(input.jamMasuk) || existing?.jamMasuk || now.waktu
       : '';
     const jamPulang = isPresent ? normalizeTime(input.jamPulang) : '';
     const durasiMenit = isPresent ? computeDurationMinutes(jamMasuk, jamPulang) : 0;
+
+    const resolvedSession =
+      explicitSession ??
+      (jamMasuk ? resolveEducatorTimeSession(jamMasuk) : null) ??
+      (existing ? resolveEducatorRecordSession(existing) : null) ??
+      resolveEducatorTimeSession(now.hhmm);
 
     const record: EducatorAttendanceRecord = {
       idAbsensi:
@@ -2726,8 +2684,8 @@ class AttendanceDataStore {
       kodePendidik: educator.kodePendidik,
       namaLengkap: educator.namaLengkap,
       jabatan: educator.jabatan,
-      idSesi: session.idSesi,
-      namaSesi: session.namaSesi,
+      idSesi: resolvedSession.idSesi,
+      namaSesi: resolvedSession.namaSesi,
       jamMasuk,
       jamPulang,
       durasiMenit,
