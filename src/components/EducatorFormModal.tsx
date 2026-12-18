@@ -2,6 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Upload, X } from 'lucide-react';
 import { api } from '../services/api.ts';
 import type { Educator, EducatorStatus, Session } from '../types/index.ts';
+import {
+  EDUCATOR_JABATAN_OPTIONS,
+  isValidEducatorCode,
+  normalizeEducatorCodeInput,
+  normalizeEducatorJabatan,
+} from '../utils/attendanceLogic.ts';
 import { StudentAvatar } from './StudentAvatar.tsx';
 
 interface EducatorFormModalProps {
@@ -13,14 +19,16 @@ interface EducatorFormModalProps {
   onSaved: (educator: Educator) => void;
 }
 
-const JABATAN_PRESETS = [
-  'Instruktur Utama',
-  'Instruktur Pendamping',
-  'Tutor Bahasa Inggris',
-  'Instruktur Komputer',
-  'Pengajar',
-  'Koordinator Program',
-];
+function resolveInitialJabatan(raw?: string): string {
+  if (!raw) return EDUCATOR_JABATAN_OPTIONS[0];
+  const exact = normalizeEducatorJabatan(raw);
+  if (exact) return exact;
+  const lower = raw.toLowerCase();
+  if (lower.includes('utama')) return 'Instruktur Utama';
+  if (lower.includes('pendamping')) return 'Instruktur Pendamping';
+  if (lower.includes('intern')) return 'Internship';
+  return EDUCATOR_JABATAN_OPTIONS[0];
+}
 
 async function compressImageToBase64(file: File): Promise<{ base64Data: string; mimeType: string }> {
   return new Promise((resolve, reject) => {
@@ -84,7 +92,7 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
     if (editingEducator) {
       setKodePendidik(editingEducator.kodePendidik);
       setNamaLengkap(editingEducator.namaLengkap);
-      setJabatan(editingEducator.jabatan);
+      setJabatan(resolveInitialJabatan(editingEducator.jabatan));
       setSesiIds([...editingEducator.sesiIds]);
       setNomorHp(editingEducator.nomorHp || '');
       setFotoUrl(editingEducator.fotoUrl || '');
@@ -92,7 +100,7 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
     } else {
       setKodePendidik(suggestedCode);
       setNamaLengkap('');
-      setJabatan('Instruktur');
+      setJabatan(EDUCATOR_JABATAN_OPTIONS[0]);
       setSesiIds(sessions[0] ? [sessions[0].idSesi] : []);
       setNomorHp('');
       setFotoUrl('');
@@ -142,16 +150,18 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
     e.preventDefault();
     setError('');
 
-    if (!kodePendidik.trim()) {
-      setError('Kode pendidik wajib diisi (contoh: PND-001).');
+    const normalizedKode = normalizeEducatorCodeInput(kodePendidik);
+    if (!isValidEducatorCode(normalizedKode)) {
+      setError('Format nomor pendidik harus NAI.0000.00.00 (contoh: NAI.2026.01.01).');
       return;
     }
     if (!namaLengkap.trim()) {
       setError('Nama lengkap pendidik wajib diisi.');
       return;
     }
-    if (!jabatan.trim()) {
-      setError('Jabatan wajib diisi.');
+    const normalizedJabatan = normalizeEducatorJabatan(jabatan);
+    if (!normalizedJabatan) {
+      setError('Pilih jabatan pendidik.');
       return;
     }
     if (sesiIds.length === 0) {
@@ -162,9 +172,9 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
     setSaving(true);
     try {
       const payload = {
-        kodePendidik: kodePendidik.trim().toUpperCase(),
+        kodePendidik: normalizedKode,
         namaLengkap: namaLengkap.trim(),
-        jabatan: jabatan.trim(),
+        jabatan: normalizedJabatan,
         sesiIds,
         nomorHp: nomorHp.trim(),
         fotoUrl: fotoUrl.trim(),
@@ -245,7 +255,7 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="educator-code" className="block text-xs font-semibold text-[#1F1612] mb-1">
-                Kode Pendidik
+                Nomor Pendidik (NAI.0000.00.00)
               </label>
               <input
                 id="educator-code"
@@ -253,7 +263,7 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
                 required
                 value={kodePendidik}
                 onChange={(e) => setKodePendidik(e.target.value)}
-                placeholder="PND-001"
+                placeholder="NAI.2026.01.01"
                 className="w-full px-3.5 py-2 text-sm font-mono uppercase border border-[#D8CAC2] rounded-lg focus:outline-none focus:border-[#62260a]"
               />
             </div>
@@ -292,23 +302,21 @@ export const EducatorFormModal: React.FC<EducatorFormModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="educator-role" className="block text-xs font-semibold text-[#1F1612] mb-1">
-                Jabatan / Peran
+                Jabatan
               </label>
-              <input
+              <select
                 id="educator-role"
-                type="text"
-                list="educator-role-presets"
                 required
                 value={jabatan}
                 onChange={(e) => setJabatan(e.target.value)}
-                placeholder="Instruktur Utama"
-                className="w-full px-3.5 py-2 text-sm border border-[#D8CAC2] rounded-lg focus:outline-none focus:border-[#62260a]"
-              />
-              <datalist id="educator-role-presets">
-                {JABATAN_PRESETS.map((preset) => (
-                  <option key={preset} value={preset} />
+                className="w-full px-3.5 py-2 text-sm border border-[#D8CAC2] rounded-lg bg-white focus:outline-none focus:border-[#62260a]"
+              >
+                {EDUCATOR_JABATAN_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
                 ))}
-              </datalist>
+              </select>
             </div>
 
             <div>

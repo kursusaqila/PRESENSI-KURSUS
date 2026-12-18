@@ -13,6 +13,12 @@ import type {
 } from '../types/index.ts';
 
 export const NIS_REGEX = /^\d{4}\.\d{2}\.\d{3}$/;
+export const EDUCATOR_CODE_REGEX = /^NAI\.\d{4}\.\d{2}\.\d{2}$/;
+export const EDUCATOR_JABATAN_OPTIONS = [
+  'Instruktur Utama',
+  'Instruktur Pendamping',
+  'Internship',
+] as const;
 
 export function normalizeNisInput(raw: string): string {
   return raw.replace(/[\r\n\t\s]+/g, '').trim();
@@ -20,6 +26,20 @@ export function normalizeNisInput(raw: string): string {
 
 export function isValidNis(nis: string): boolean {
   return NIS_REGEX.test(normalizeNisInput(nis));
+}
+
+export function normalizeEducatorCodeInput(raw: string): string {
+  return raw.replace(/[\r\n\t\s]+/g, '').trim().toUpperCase();
+}
+
+export function isValidEducatorCode(code: string): boolean {
+  return EDUCATOR_CODE_REGEX.test(normalizeEducatorCodeInput(code));
+}
+
+export function normalizeEducatorJabatan(raw: string): string | null {
+  const cleaned = raw.trim().toLowerCase();
+  const match = EDUCATOR_JABATAN_OPTIONS.find((opt) => opt.toLowerCase() === cleaned);
+  return match ?? null;
 }
 
 export function parseTimeToMinutes(timeStr: string): number {

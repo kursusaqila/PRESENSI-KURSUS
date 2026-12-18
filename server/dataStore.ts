@@ -27,7 +27,10 @@ import {
   findActiveSessionAtTime,
   findEndedSessionsToNotify,
   isCourseWeekday,
+  isValidEducatorCode,
   isValidNis,
+  normalizeEducatorCodeInput,
+  normalizeEducatorJabatan,
   normalizeNisInput,
 } from '../src/utils/attendanceLogic.ts';
 import { isCloudinaryConfigured } from './cloudinary.ts';
@@ -560,9 +563,10 @@ class AttendanceDataStore {
   }): Promise<{ statusHttp: number; body: ScanResponse }> {
     const tStart = performance.now();
     const normalizedInput = normalizeNisInput(params.nis);
-    const upperCode = normalizedInput.toUpperCase();
+    const upperCode = normalizeEducatorCodeInput(params.nis);
     const isNisFormat = isValidNis(normalizedInput);
-    const isEducatorCodeCandidate = /^[A-Z0-9][A-Z0-9-]{1,23}$/.test(upperCode);
+    const isEducatorCodeCandidate =
+      isValidEducatorCode(upperCode) || /^[A-Z0-9][A-Z0-9.-]{1,28}$/.test(upperCode);
 
     if (!isNisFormat && !isEducatorCodeCandidate) {
       return {
@@ -570,7 +574,8 @@ class AttendanceDataStore {
         body: {
           ok: false,
           code: 'FORMAT_TIDAK_VALID',
-          message: 'FORMAT KODE TIDAK VALID. GUNAKAN NIS (XXXX.XX.XXX) ATAU KODE PENDIDIK.',
+          message:
+            'FORMAT KODE TIDAK VALID. GUNAKAN NIS (XXXX.XX.XXX) ATAU KODE PENDIDIK (NAI.0000.00.00).',
           latencyMs: Math.round(performance.now() - tStart),
         },
       };
@@ -773,13 +778,18 @@ class AttendanceDataStore {
       }
 
       if (!student) {
-        if (!isNisFormat && !/^[A-Z]+-\d+/i.test(upperCode)) {
+        const looksLikeEducatorCode =
+          isValidEducatorCode(upperCode) ||
+          /^NAI\./i.test(upperCode) ||
+          /^[A-Z]+-\d+/i.test(upperCode);
+        if (!isNisFormat && !looksLikeEducatorCode) {
           return {
             statusHttp: 400,
             body: {
               ok: false,
               code: 'FORMAT_TIDAK_VALID',
-              message: 'FORMAT KODE TIDAK VALID. GUNAKAN NIS (XXXX.XX.XXX) ATAU KODE PENDIDIK.',
+              message:
+                'FORMAT KODE TIDAK VALID. GUNAKAN NIS (XXXX.XX.XXX) ATAU KODE PENDIDIK (NAI.0000.00.00).',
               latencyMs: Math.round(performance.now() - tStart),
             },
           };
@@ -2195,15 +2205,21 @@ class AttendanceDataStore {
     status?: EducatorStatus;
   }): Promise<Educator> {
     await this.ensureLoaded();
-    const kode = this.normalizeEducatorCode(input.kodePendidik ?? '');
-    if (!kode) throw new Error('Kode pendidik wajib diisi (contoh: PND-001).');
+    const kode = normalizeEducatorCodeInput(input.kodePendidik ?? '');
+    if (!isValidEducatorCode(kode)) {
+      throw new Error('Format nomor pendidik harus NAI.0000.00.00 (contoh: NAI.2026.01.01).');
+    }
     if (this.educatorsByCode.has(kode)) {
-      throw new Error(`Kode pendidik ${kode} sudah terdaftar.`);
+      throw new Error(`Nomor pendidik ${kode} sudah terdaftar.`);
     }
     const nama = (input.namaLengkap ?? '').trim();
     if (!nama) throw new Error('Nama lengkap pendidik wajib diisi.');
-    const jabatan = (input.jabatan ?? '').trim();
-    if (!jabatan) throw new Error('Jabatan pendidik wajib diisi.');
+    const jabatan = normalizeEducatorJabatan(input.jabatan ?? '');
+    if (!jabatan) {
+      throw new Error(
+        'Jabatan pendidik harus salah satu dari: Instruktur Utama, Instruktur Pendamping, atau Internship.',
+      );
+    }
 
     const sesiIds = this.filterValidSessionIds(Array.isArray(input.sesiIds) ? input.sesiIds : []);
     if (sesiIds.length === 0) {
@@ -2268,11 +2284,24 @@ class AttendanceDataStore {
 
     const nextKode =
       patch.kodePendidik !== undefined
-        ? this.normalizeEducatorCode(patch.kodePendidik)
+        ? normalizeEducatorCodeInput(patch.kodePendidik)
         : current.kodePendidik;
-    if (!nextKode) throw new Error('Kode pendidik wajib diisi.');
+    if (patch.kodePendidik !== undefined && !isValidEducatorCode(nextKode)) {
+      throw new Error('Format nomor pendidik harus NAI.0000.00.00 (contoh: NAI.2026.01.01).');
+    }
     if (nextKode !== current.kodePendidik && this.educatorsByCode.has(nextKode)) {
-      throw new Error(`Kode pendidik ${nextKode} sudah digunakan pendidik lain.`);
+      throw new Error(`Nomor pendidik ${nextKode} sudah digunakan pendidik lain.`);
+    }
+
+    let nextJabatan = current.jabatan;
+    if (patch.jabatan !== undefined) {
+      const normalizedJabatan = normalizeEducatorJabatan(patch.jabatan);
+      if (!normalizedJabatan) {
+        throw new Error(
+          'Jabatan pendidik harus salah satu dari: Instruktur Utama, Instruktur Pendamping, atau Internship.',
+        );
+      }
+      nextJabatan = normalizedJabatan;
     }
 
     const nextSesiIds =
@@ -2289,7 +2318,7 @@ class AttendanceDataStore {
       kodePendidik: nextKode,
       namaLengkap:
         patch.namaLengkap !== undefined ? patch.namaLengkap.trim() : current.namaLengkap,
-      jabatan: patch.jabatan !== undefined ? patch.jabatan.trim() : current.jabatan,
+      jabatan: nextJabatan,
       sesiIds: nextSesiIds,
       nomorHp: patch.nomorHp !== undefined ? patch.nomorHp.trim() : current.nomorHp,
       fotoUrl: patch.fotoUrl !== undefined ? patch.fotoUrl.trim() : current.fotoUrl,
@@ -2574,7 +2603,7 @@ class AttendanceDataStore {
   }): Promise<{ action: 'masuk' | 'pulang'; record: EducatorAttendanceRecord }> {
     await this.ensureLoaded();
     const kode = this.normalizeEducatorCode(input.kodePendidik ?? '');
-    if (!kode) throw new Error('Masukkan kode pendidik (contoh: PND-001).');
+    if (!kode) throw new Error('Masukkan nomor pendidik (contoh: NAI.2026.01.01).');
     const educator = this.educatorsByCode.get(kode);
     if (!educator) throw new Error(`Pendidik dengan kode ${kode} tidak ditemukan.`);
     if (educator.status !== 'Aktif') {

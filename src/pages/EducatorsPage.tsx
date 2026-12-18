@@ -235,12 +235,13 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
   }, [attRecords, educators, sessions, effectiveSelectedSessionId]);
 
   const suggestedCode = useMemo(() => {
+    const year = clock.isoDate.slice(0, 4) || '2026';
     const maxNum = educators.reduce((max, ed) => {
-      const m = /(\d+)$/.exec(ed.kodePendidik);
+      const m = /^NAI\.\d{4}\.\d{2}\.(\d{2})$/i.exec(ed.kodePendidik.trim());
       return m ? Math.max(max, Number(m[1])) : max;
     }, 0);
-    return `PND-${String(maxNum + 1).padStart(3, '0')}`;
-  }, [educators]);
+    return `NAI.${year}.01.${String(maxNum + 1).padStart(2, '0')}`;
+  }, [educators, clock.isoDate]);
 
   const handleQuickScan = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -634,7 +635,7 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                   type="text"
                   value={quickCode}
                   onChange={(e) => setQuickCode(e.target.value)}
-                  placeholder="Misal: PND-001 lalu Enter"
+                  placeholder="Misal: NAI.2026.01.01 lalu Enter"
                   className="w-full px-3.5 py-2 text-sm font-mono uppercase placeholder:normal-case border border-[#D8CAC2] rounded-lg focus:outline-none focus:border-[#62260a]"
                 />
               </div>

@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, ScanBarcode } from 'lucide-react';
 import type { Session } from '../types/index.ts';
-import { isValidNis, normalizeNisInput } from '../utils/attendanceLogic.ts';
+import {
+  isValidEducatorCode,
+  isValidNis,
+  normalizeNisInput,
+} from '../utils/attendanceLogic.ts';
 
 interface BarcodeScannerHeroProps {
   onScan: (nis: string) => void;
@@ -105,8 +109,8 @@ export const BarcodeScannerHero: React.FC<BarcodeScannerHeroProps> = ({
     const cleaned = normalizeNisInput(nextVal);
     if (!cleaned) return;
 
-    // Instant dispatch as soon as complete NIS XXXX.XX.XXX is received (no Enter required)
-    if (isValidNis(cleaned)) {
+    // Instant dispatch as soon as complete NIS XXXX.XX.XXX or NAI.0000.00.00 is received
+    if (isValidNis(cleaned) || isValidEducatorCode(cleaned)) {
       dispatchScan(cleaned);
       return;
     }
@@ -168,8 +172,8 @@ export const BarcodeScannerHero: React.FC<BarcodeScannerHeroProps> = ({
           onKeyDown={handleKeyDown}
           onFocus={() => setIsFocused(true)}
           onBlur={() => setIsFocused(false)}
-          placeholder="2026.01.001 / PND-001"
-          className={`w-full pl-3 pr-16 py-2.5 rounded-lg bg-white text-[#1F1612] placeholder:text-[#8C7A70] font-mono text-sm sm:text-base font-semibold tracking-wider border-2 transition-colors focus:outline-none ${
+          placeholder="2026.01.001 / NAI.2026.01.01"
+          className={`w-full pl-3 pr-14 py-2.5 rounded-lg bg-white text-[#1F1612] placeholder:text-[#8C7A70] placeholder:text-xs placeholder:tracking-normal font-mono text-sm sm:text-base font-semibold tracking-wider border-2 transition-colors focus:outline-none ${
             isFocused ? 'border-[#915032] ring-2 ring-white/20' : 'border-white/60'
           }`}
         />

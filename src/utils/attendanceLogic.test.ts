@@ -21,7 +21,9 @@ import {
   findEndedSessionsToNotify,
   formatDurationLabel,
   isCourseWeekday,
+  isValidEducatorCode,
   isValidNis,
+  normalizeEducatorJabatan,
   normalizeNisInput,
 } from './attendanceLogic.ts';
 
@@ -283,7 +285,16 @@ test('builds daily, weekly (5-day Mon-Fri), and monthly reports with holidays an
   assert.equal(auliaMonthly?.kuotaKehadiran, 70);
 });
 
-test('computes educator session duration and builds per-session educator report', () => {
+test('computes educator session duration, validates NAI.0000.00.00 & jabatan, and builds per-session educator report', () => {
+  assert.equal(isValidEducatorCode('NAI.2026.01.01'), true);
+  assert.equal(isValidEducatorCode('nai.0000.00.00'), true);
+  assert.equal(isValidEducatorCode('PND-001'), false);
+  assert.equal(isValidEducatorCode('NAI.2026.1.1'), false);
+  assert.equal(normalizeEducatorJabatan('instruktur utama'), 'Instruktur Utama');
+  assert.equal(normalizeEducatorJabatan('Instruktur Pendamping'), 'Instruktur Pendamping');
+  assert.equal(normalizeEducatorJabatan('internship'), 'Internship');
+  assert.equal(normalizeEducatorJabatan('Lainnya'), null);
+
   assert.equal(computeDurationMinutes('08:00:00', '10:15:00'), 135);
   assert.equal(computeDurationMinutes('10:00', '12:00'), 120);
   assert.equal(computeDurationMinutes('12:00', '10:00'), 0);
@@ -295,7 +306,7 @@ test('computes educator session duration and builds per-session educator report'
   const educators: Educator[] = [
     {
       id: 'EDU-1',
-      kodePendidik: 'PND-001',
+      kodePendidik: 'NAI.2026.01.01',
       namaLengkap: 'Siti Rahmah, S.Pd',
       jabatan: 'Instruktur Utama',
       sesiIds: ['SESI-1', 'SESI-2'],
@@ -311,7 +322,7 @@ test('computes educator session duration and builds per-session educator report'
       idAbsensi: 'EA-1',
       tanggal: '2026-12-08',
       educatorId: 'EDU-1',
-      kodePendidik: 'PND-001',
+      kodePendidik: 'NAI.2026.01.01',
       namaLengkap: 'Siti Rahmah, S.Pd',
       jabatan: 'Instruktur Utama',
       idSesi: 'SESI-1',
@@ -328,7 +339,7 @@ test('computes educator session duration and builds per-session educator report'
       idAbsensi: 'EA-2',
       tanggal: '2026-12-08',
       educatorId: 'EDU-1',
-      kodePendidik: 'PND-001',
+      kodePendidik: 'NAI.2026.01.01',
       namaLengkap: 'Siti Rahmah, S.Pd',
       jabatan: 'Instruktur Utama',
       idSesi: 'SESI-2',
