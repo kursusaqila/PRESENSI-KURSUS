@@ -146,7 +146,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Top Row: Compact Minimalist Scanner + Immediate Scan Result */}
+      {/* Top Row: Compact Scanner + Eye-Catching Announcements */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <div className="lg:col-span-4">
           <BarcodeScannerHero
@@ -159,12 +159,117 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             disabled={cameraOpen || hasBlockingModal}
           />
         </div>
-        <div className="lg:col-span-8">
-          <ScanResultPanel result={scanResult} processing={scanBusy} />
-        </div>
+
+        <section
+          aria-label="Pengumuman Lembaga"
+          className={`lg:col-span-8 relative overflow-hidden rounded-xl px-5 py-4 flex flex-col justify-between min-h-[168px] ${
+            currentAnnouncement
+              ? 'border-2 animate-announcement-pulse'
+              : 'bg-white border border-[#E5DBD5]'
+          }`}
+        >
+          {currentAnnouncement && (
+            <div
+              aria-hidden="true"
+              className="absolute inset-x-0 top-0 h-1 animate-announcement-shimmer"
+            />
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E5CFC2]">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span
+                className={`inline-flex items-center justify-center w-6 h-6 rounded-lg shrink-0 ${
+                  currentAnnouncement
+                    ? 'bg-[#62260a] text-[#FDE68A] animate-announcement-icon'
+                    : 'bg-[#FAF5F2] text-[#62260a]'
+                }`}
+              >
+                <Megaphone className="w-3.5 h-3.5" />
+              </span>
+              <span className="text-xs font-bold text-[#62260a] uppercase tracking-wide">
+                Pengumuman
+              </span>
+              {announcementCount > 1 && (
+                <span className="text-xs font-mono text-[#6B584E] tabular-nums">
+                  {safeAnnouncementIdx + 1} / {announcementCount}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {announcementCount > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAnnouncementIdx(
+                        (prev) => (prev - 1 + announcementCount) % announcementCount,
+                      )
+                    }
+                    aria-label="Pengumuman sebelumnya"
+                    className="p-1 rounded border border-[#D8CAC2] bg-white/80 text-[#62260a] hover:bg-white cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAnnouncementIdx((prev) => (prev + 1) % announcementCount)
+                    }
+                    aria-label="Pengumuman berikutnya"
+                    className="p-1 rounded border border-[#D8CAC2] bg-white/80 text-[#62260a] hover:bg-white cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+              {onOpenAnnouncements && (
+                <button
+                  type="button"
+                  onClick={onOpenAnnouncements}
+                  className="ml-1 px-2.5 py-1 rounded border border-[#D8CAC2] bg-white/85 text-xs font-semibold text-[#62260a] hover:bg-white whitespace-nowrap cursor-pointer"
+                >
+                  Kelola
+                </button>
+              )}
+            </div>
+          </div>
+
+          {loading ? (
+            <div className="py-4 text-xs text-[#6B584E]">Memuat pengumuman...</div>
+          ) : currentAnnouncement ? (
+            <div
+              className="pt-3 flex-1 flex flex-col justify-center space-y-1.5 animate-announcement-slide"
+              key={`${currentAnnouncement.id}-${safeAnnouncementIdx}`}
+            >
+              <div className="text-sm sm:text-base font-bold text-[#62260a] break-words">
+                {currentAnnouncement.judul}
+              </div>
+              <p className="text-xs sm:text-sm text-[#3B2C25] leading-relaxed whitespace-pre-line break-words min-h-[3.75rem]">
+                {currentAnnouncement.isi}
+              </p>
+            </div>
+          ) : (
+            <div className="py-4 text-xs sm:text-sm text-[#6B584E]">
+              Belum ada pengumuman aktif. Tambahkan informasi baru melalui menu Pengumuman.
+            </div>
+          )}
+
+          {currentAnnouncement && announcementCount > 1 && (
+            <div
+              aria-hidden="true"
+              className="absolute inset-x-0 bottom-0 h-0.5 bg-[#EBD7CA]"
+            >
+              <div
+                key={`progress-${currentAnnouncement.id}-${safeAnnouncementIdx}`}
+                className="h-full bg-[#D97706] animate-announcement-progress"
+              />
+            </div>
+          )}
+        </section>
       </div>
 
-      {/* Compact Row: 3 Stats aligned under Scanner (lg:col-span-4) + Wide Responsive Announcements aligned under ScanResultPanel (lg:col-span-8) */}
+      {/* Second Row: 3 Stats aligned under Scanner (lg:col-span-4) + Immediate Scan Result Panel (lg:col-span-8) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <section
           aria-label="Ringkasan Statistik Hari Ini"
@@ -217,79 +322,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
         </section>
 
-        <section
-          aria-label="Pengumuman Lembaga"
-          className="lg:col-span-8 bg-white border border-[#E5DBD5] rounded-xl px-5 py-4 flex flex-col justify-between min-h-[168px]"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#EFE7E2]">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <Megaphone className="w-4 h-4 text-[#62260a] shrink-0" />
-              <span className="text-xs font-bold text-[#62260a] uppercase tracking-wide">
-                Pengumuman
-              </span>
-              {announcementCount > 1 && (
-                <span className="text-xs font-mono text-[#6B584E] tabular-nums">
-                  {safeAnnouncementIdx + 1} / {announcementCount}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {announcementCount > 1 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAnnouncementIdx(
-                        (prev) => (prev - 1 + announcementCount) % announcementCount,
-                      )
-                    }
-                    aria-label="Pengumuman sebelumnya"
-                    className="p-1 rounded border border-[#E5DBD5] text-[#62260a] hover:bg-[#FAF5F2] cursor-pointer"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setAnnouncementIdx((prev) => (prev + 1) % announcementCount)
-                    }
-                    aria-label="Pengumuman berikutnya"
-                    className="p-1 rounded border border-[#E5DBD5] text-[#62260a] hover:bg-[#FAF5F2] cursor-pointer"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              )}
-              {onOpenAnnouncements && (
-                <button
-                  type="button"
-                  onClick={onOpenAnnouncements}
-                  className="ml-1 px-2.5 py-1 rounded border border-[#D8CAC2] text-xs font-semibold text-[#62260a] hover:bg-[#FAF5F2] whitespace-nowrap cursor-pointer"
-                >
-                  Kelola
-                </button>
-              )}
-            </div>
-          </div>
-
-          {loading ? (
-            <div className="py-4 text-xs text-[#6B584E]">Memuat pengumuman...</div>
-          ) : currentAnnouncement ? (
-            <div className="pt-3 flex-1 flex flex-col justify-center space-y-1.5" key={currentAnnouncement.id}>
-              <div className="text-sm sm:text-base font-bold text-[#1F1612] break-words">
-                {currentAnnouncement.judul}
-              </div>
-              <p className="text-xs sm:text-sm text-[#4A3B34] leading-relaxed whitespace-pre-line break-words min-h-[3.75rem]">
-                {currentAnnouncement.isi}
-              </p>
-            </div>
-          ) : (
-            <div className="py-4 text-xs sm:text-sm text-[#6B584E]">
-              Belum ada pengumuman aktif. Tambahkan informasi baru melalui menu Pengumuman.
-            </div>
-          )}
-        </section>
+        <div className="lg:col-span-8">
+          <ScanResultPanel result={scanResult} processing={scanBusy} />
+        </div>
       </div>
 
       {/* Two-Column Attendance Lists: Today Present & Per-Session Breakdown */}

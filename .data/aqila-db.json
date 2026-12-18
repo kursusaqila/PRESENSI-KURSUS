@@ -248,7 +248,16 @@
     "namaOperator": "Operator Administrasi",
     "zonaWaktu": "Asia/Makassar"
   },
-  "notifications": [],
+  "notifications": [
+    {
+      "idNotifikasi": "NOTIF-20261218-SESI-3",
+      "tanggal": "2026-12-18",
+      "idSesi": "SESI-3",
+      "namaSesi": "Sesi 3",
+      "waktuNotifikasi": "15:00:27",
+      "statusKonfirmasi": "Sudah"
+    }
+  ],
   "admins": [],
   "announcements": [
     {
