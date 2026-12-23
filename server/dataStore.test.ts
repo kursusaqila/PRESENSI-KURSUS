@@ -444,3 +444,43 @@ test('dashboard scanAttendance checks in educator with photo, prevents duplicate
   await dataStore.deleteEducator(edu.id);
 });
 
+test('getStudents and getAllStudentsBasic keep accurate totalKehadiran after reload, manual Hadir, and delete', async () => {
+  const testNis = '2026.05.001';
+  const beforeReload = await dataStore.getStudents({ page: 1, limit: 20, search: testNis });
+  assert.equal(beforeReload.items.length, 1);
+  const initialCount = beforeReload.items[0].totalKehadiran ?? 0;
+
+  // Force full reload from local storage so rebuildIndexes() runs from raw rows without totalKehadiran
+  await dataStore.ensureLoaded(true);
+
+  const afterReloadList = await dataStore.getStudents({ page: 1, limit: 20, search: testNis });
+  const afterReloadAll = await dataStore.getAllStudentsBasic();
+  const afterReloadOne = afterReloadAll.find((s) => s.nis === testNis);
+  assert.equal(afterReloadList.items[0].totalKehadiran, initialCount);
+  assert.equal(afterReloadOne?.totalKehadiran, initialCount);
+
+  // Add a manual Hadir record -> count increments in both getStudents and getAllStudentsBasic
+  const hadirRec = await dataStore.recordManualAttendance({
+    tanggal: '2025-10-01',
+    nis: testNis,
+    statusKehadiran: 'Hadir',
+    keterangan: 'Tes hitung hadir',
+  });
+  const afterManualList = await dataStore.getStudents({ page: 1, limit: 20, search: testNis });
+  const afterManualAll = await dataStore.getAllStudentsBasic();
+  assert.equal(afterManualList.items[0].totalKehadiran, initialCount + 1);
+  assert.equal(
+    afterManualAll.find((s) => s.nis === testNis)?.totalKehadiran,
+    initialCount + 1,
+  );
+
+  // Reload again -> count stays accurate
+  await dataStore.ensureLoaded(true);
+  const afterSecondReload = await dataStore.getStudents({ page: 1, limit: 20, search: testNis });
+  assert.equal(afterSecondReload.items[0].totalKehadiran, initialCount + 1);
+
+  // Delete that Hadir record -> count returns to initialCount
+  await dataStore.deleteAttendanceRecord(hadirRec.idAbsensi);
+  const afterDelete = await dataStore.getStudents({ page: 1, limit: 20, search: testNis });
+  assert.equal(afterDelete.items[0].totalKehadiran, initialCount);
+});

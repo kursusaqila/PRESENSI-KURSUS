@@ -125,6 +125,7 @@ class AttendanceDataStore {
       this.sessionsById.set(s.idSesi, s);
     }
 
+    const enrichedStudents: Student[] = [];
     for (const st of this.students) {
       const nis = normalizeNisInput(st.nis);
       const enriched: Student = {
@@ -134,7 +135,9 @@ class AttendanceDataStore {
       };
       this.studentsByNis.set(nis, enriched);
       this.studentsById.set(enriched.id, enriched);
+      enrichedStudents.push(enriched);
     }
+    this.students = enrichedStudents;
 
     this.educatorsById.clear();
     this.educatorsByCode.clear();
