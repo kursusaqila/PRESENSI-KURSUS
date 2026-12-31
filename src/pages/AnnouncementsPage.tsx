@@ -10,6 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { DeleteConfirmModal } from '../components/DeleteConfirmModal.tsx';
 import { api } from '../services/api.ts';
 import type { Announcement, AnnouncementStatus } from '../types/index.ts';
 
@@ -46,6 +47,7 @@ export const AnnouncementsPage: React.FC = () => {
 
   const [deleteTarget, setDeleteTarget] = useState<Announcement | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -153,18 +155,19 @@ export const AnnouncementsPage: React.FC = () => {
     }
   };
 
-  const handleConfirmDelete = async () => {
+  const handleConfirmDelete = async (adminPassword: string) => {
     if (!deleteTarget) return;
     setDeleting(true);
+    setDeleteError(null);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      await api.deleteAnnouncement(deleteTarget.id);
+      await api.deleteAnnouncement(deleteTarget.id, adminPassword);
       setSuccessMsg(`Pengumuman "${deleteTarget.judul}" berhasil dihapus.`);
       setDeleteTarget(null);
       await loadData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus pengumuman.');
+      setDeleteError(err instanceof Error ? err.message : 'Gagal menghapus pengumuman.');
     } finally {
       setDeleting(false);
     }
@@ -331,7 +334,10 @@ export const AnnouncementsPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDeleteTarget(item)}
+                    onClick={() => {
+                      setDeleteError(null);
+                      setDeleteTarget(item);
+                    }}
                     aria-label={`Hapus pengumuman ${item.judul}`}
                     title="Hapus Pengumuman"
                     className="p-1.5 rounded-lg border border-[#FECACA] text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
@@ -458,43 +464,25 @@ export const AnnouncementsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
-      {deleteTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-announcement-title"
-          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-md bg-white border border-[#E5DBD5] rounded-xl p-6 space-y-4">
-            <h2 id="delete-announcement-title" className="text-base font-bold text-[#B91C1C]">
-              Hapus Pengumuman?
-            </h2>
-            <p className="text-sm text-[#1F1612] leading-relaxed">
+      <DeleteConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Hapus Pengumuman?"
+        description={
+          deleteTarget ? (
+            <>
               Anda yakin ingin menghapus pengumuman <strong>{deleteTarget.judul}</strong>? Pengumuman
-              ini tidak akan tampil lagi di Dashboard.
-            </p>
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-lg border border-[#D8CAC2] text-xs font-semibold text-[#1F1612] hover:bg-[#FAF5F2] cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={handleConfirmDelete}
-                className="px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-              >
-                {deleting ? 'Menghapus...' : 'Ya, Hapus'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              ini akan dihapus permanen dan tidak akan tampil lagi di Dashboard.
+            </>
+          ) : null
+        }
+        deleting={deleting}
+        error={deleteError}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeleteTarget(null);
+        }}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 };

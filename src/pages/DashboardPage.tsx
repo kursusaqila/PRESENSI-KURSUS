@@ -91,12 +91,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           const isEducatorScan = res.subjectType === 'educator' || Boolean(res.educator);
           setDashboard((prev) => {
             if (!prev) return prev;
-            const alreadyInList = prev.hadirHariIniList.some(
+            const existingIdx = prev.hadirHariIniList.findIndex(
               (r) => r.idAbsensi === newRec.idAbsensi,
             );
-            if (alreadyInList) return prev;
+            if (existingIdx >= 0 && prev.hadirHariIniList[existingIdx].statusKehadiran === 'Hadir') {
+              return prev;
+            }
 
-            const updatedList = [newRec, ...prev.hadirHariIniList];
+            const updatedList = [
+              newRec,
+              ...prev.hadirHariIniList.filter((r) => r.idAbsensi !== newRec.idAbsensi),
+            ];
             if (isEducatorScan) {
               return {
                 ...prev,
@@ -334,64 +339,130 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           aria-label="Daftar Hadir Hari Ini"
           className="xl:col-span-7 bg-white border border-[#E5DBD5] rounded-xl overflow-hidden"
         >
-          <div className="px-5 py-4 border-b border-[#E5DBD5] flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-base font-bold text-[#1F1612]">Daftar Hadir Hari Ini</h3>
-              <p className="text-xs text-[#6B584E]">Urutan berdasarkan waktu scan terbaru</p>
-            </div>
-            <div className="text-sm font-bold text-[#62260a] font-mono tabular-nums">
-              {dashboard?.hadirHariIniList.length ?? 0} Hadir
-            </div>
-          </div>
-
-          {loading ? (
-            <div className="p-6 text-sm text-[#6B584E]">Memuat data kehadiran hari ini...</div>
-          ) : (dashboard?.hadirHariIniList.length ?? 0) === 0 ? (
-            <div className="p-8 text-center text-sm text-[#6B584E]">
-              Belum ada peserta atau pendidik yang melakukan presensi hari ini.
-            </div>
-          ) : (
-            <div className="divide-y divide-[#EFE7E2] max-h-[460px] overflow-y-auto">
-              {dashboard?.hadirHariIniList.map((rec) => (
-                <div
-                  key={rec.idAbsensi}
-                  className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#FAF8F6] transition-colors"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <StudentAvatar
-                      src={rec.fotoUrl}
-                      name={rec.namaLengkap}
-                      sizeClass="w-10 h-10"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold text-[#1F1612] truncate">
-                        {rec.namaLengkap}
-                      </div>
-                      <div className="text-xs text-[#6B584E] flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono tabular-nums">{rec.nis}</span>
-                        {rec.subjectType === 'educator' && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-medium text-[#915032]">
-                              {rec.jabatan || 'Pendidik'}
-                            </span>
-                          </>
-                        )}
-                        <span aria-hidden="true">·</span>
-                        <span>{rec.namaSesi}</span>
-                      </div>
-                    </div>
+          {(() => {
+            const list = dashboard?.hadirHariIniList ?? [];
+            const hadirCount = list.filter((r) => r.statusKehadiran === 'Hadir').length;
+            const izinCount = list.filter((r) => r.statusKehadiran === 'Izin').length;
+            const sakitCount = list.filter((r) => r.statusKehadiran === 'Sakit').length;
+            return (
+              <>
+                <div className="px-5 py-4 border-b border-[#E5DBD5] flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-[#1F1612]">Daftar Hadir Hari Ini</h3>
+                    <p className="text-xs text-[#6B584E]">
+                      Urutan scan terbaru · termasuk izin dan sakit
+                    </p>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-sm font-mono font-semibold text-[#15803D] tabular-nums">
-                      {rec.waktuScan}
-                    </div>
-                    <div className="text-xs text-[#6B584E]">WITA</div>
+                  <div className="text-xs sm:text-sm font-bold font-mono tabular-nums flex flex-wrap items-center gap-1.5">
+                    <span className="text-[#62260a]">{hadirCount} Hadir</span>
+                    {izinCount > 0 && (
+                      <>
+                        <span className="text-[#C7B7AE]">·</span>
+                        <span className="text-[#B45309]">{izinCount} Izin</span>
+                      </>
+                    )}
+                    {sakitCount > 0 && (
+                      <>
+                        <span className="text-[#C7B7AE]">·</span>
+                        <span className="text-[#1D4ED8]">{sakitCount} Sakit</span>
+                      </>
+                    )}
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
+
+                {loading ? (
+                  <div className="p-6 text-sm text-[#6B584E]">Memuat data kehadiran hari ini...</div>
+                ) : list.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-[#6B584E]">
+                    Belum ada peserta atau pendidik yang melakukan presensi hari ini.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#EFE7E2] max-h-[460px] overflow-y-auto">
+                    {list.map((rec) => {
+                      const isSakit = rec.statusKehadiran === 'Sakit';
+                      const isIzin = rec.statusKehadiran === 'Izin';
+                      const isAbsentExcuse = isSakit || isIzin;
+                      const isManualTime = rec.waktuScan === 'MANUAL';
+                      return (
+                        <div
+                          key={rec.idAbsensi}
+                          className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[#FAF8F6] transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <StudentAvatar
+                              src={rec.fotoUrl}
+                              name={rec.namaLengkap}
+                              sizeClass="w-10 h-10"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-sm font-semibold text-[#1F1612] truncate">
+                                  {rec.namaLengkap}
+                                </span>
+                                {isAbsentExcuse && (
+                                  <span
+                                    className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                      isSakit
+                                        ? 'bg-blue-50 text-[#1D4ED8] border-blue-200'
+                                        : 'bg-amber-50 text-[#B45309] border-amber-200'
+                                    }`}
+                                  >
+                                    {rec.statusKehadiran}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-xs text-[#6B584E] flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono tabular-nums">{rec.nis}</span>
+                                {rec.subjectType === 'educator' && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-medium text-[#915032]">
+                                      {rec.jabatan || 'Pendidik'}
+                                    </span>
+                                  </>
+                                )}
+                                <span aria-hidden="true">·</span>
+                                <span>{rec.namaSesi}</span>
+                                {isAbsentExcuse && rec.keterangan && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="italic text-[#6B584E]">{rec.keterangan}</span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            {isAbsentExcuse ? (
+                              <>
+                                <div
+                                  className={`text-sm font-semibold ${
+                                    isSakit ? 'text-[#1D4ED8]' : 'text-[#B45309]'
+                                  }`}
+                                >
+                                  {rec.statusKehadiran}
+                                </div>
+                                <div className="text-xs text-[#6B584E]">
+                                  {isManualTime ? 'Manual' : `${rec.waktuScan} WITA`}
+                                </div>
+                              </>
+                            ) : (
+                              <>
+                                <div className="text-sm font-mono font-semibold text-[#15803D] tabular-nums">
+                                  {rec.waktuScan}
+                                </div>
+                                <div className="text-xs text-[#6B584E]">WITA</div>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </section>
 
         {/* Statistik Sesi */}

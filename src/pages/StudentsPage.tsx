@@ -17,6 +17,7 @@ import {
 import writeXlsxFile, { type Row } from 'write-excel-file/browser';
 import { api } from '../services/api.ts';
 import type { Session, Student } from '../types/index.ts';
+import { DeleteConfirmModal } from '../components/DeleteConfirmModal.tsx';
 import { IdCardModal } from '../components/IdCardModal.tsx';
 import { StudentAvatar } from '../components/StudentAvatar.tsx';
 import { StudentFormModal } from '../components/StudentFormModal.tsx';
@@ -47,6 +48,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
   const [historyStudent, setHistoryStudent] = useState<Student | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const limit = 20;
 
@@ -95,20 +97,21 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
     }
   };
 
-  const handleConfirmDelete = async () => {
+  const handleConfirmDelete = async (adminPassword: string) => {
     if (!deleteTarget) return;
     setDeleting(true);
+    setDeleteError(null);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      await api.deleteStudent(deleteTarget.id);
+      await api.deleteStudent(deleteTarget.id, adminPassword);
       if (idCardStudent?.id === deleteTarget.id) setIdCardStudent(null);
       if (historyStudent?.id === deleteTarget.id) setHistoryStudent(null);
       setSuccessMsg(`Peserta "${deleteTarget.namaLengkap}" (${deleteTarget.nis}) berhasil dihapus.`);
       setDeleteTarget(null);
       loadData();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus peserta.');
+      setDeleteError(err instanceof Error ? err.message : 'Gagal menghapus peserta.');
     } finally {
       setDeleting(false);
     }
@@ -393,7 +396,10 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDeleteTarget(st)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteTarget(st);
+                          }}
                           aria-label={`Hapus ${st.namaLengkap}`}
                           title="Hapus Peserta"
                           className="p-1.5 rounded-lg border border-[#FECACA] text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
@@ -468,43 +474,27 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({ logoUrl }) => {
         onClose={() => setHistoryStudent(null)}
       />
 
-      {deleteTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-student-title"
-          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4 no-print"
-        >
-          <div className="w-full max-w-md bg-white border border-[#E5DBD5] rounded-xl p-6 space-y-4">
-            <h2 id="delete-student-title" className="text-base font-bold text-[#B91C1C]">
-              Hapus Peserta Didik?
-            </h2>
-            <p className="text-sm text-[#1F1612] leading-relaxed">
+      <DeleteConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Hapus Peserta Didik?"
+        description={
+          deleteTarget ? (
+            <>
               Anda yakin ingin menghapus <strong>{deleteTarget.namaLengkap}</strong> (NIS{' '}
               <span className="font-mono font-semibold text-[#62260a]">{deleteTarget.nis}</span>)?
-              Seluruh riwayat kehadiran peserta ini juga akan dihapus permanen.
-            </p>
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-lg border border-[#D8CAC2] text-xs font-semibold text-[#1F1612] hover:bg-[#FAF5F2] cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={handleConfirmDelete}
-                className="px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-              >
-                {deleting ? 'Menghapus...' : 'Ya, Hapus Permanen'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              Seluruh riwayat kehadiran peserta ini juga akan dihapus permanen dan tidak dapat
+              dikembalikan.
+            </>
+          ) : null
+        }
+        deleting={deleting}
+        error={deleteError}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeleteTarget(null);
+        }}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 };

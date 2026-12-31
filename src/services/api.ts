@@ -103,9 +103,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteManualAttendance: (idAbsensi: string) =>
+  deleteManualAttendance: (idAbsensi: string, adminPassword: string) =>
     apiFetch<{ ok: boolean }>(`/api/attendance/manual/${encodeURIComponent(idAbsensi)}`, {
       method: 'DELETE',
+      headers: { 'x-admin-delete-password': adminPassword },
     }),
 
   getHolidays: (month?: string) =>
@@ -119,9 +120,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteHoliday: (idLibur: string) =>
+  deleteHoliday: (idLibur: string, adminPassword: string) =>
     apiFetch<{ ok: boolean }>(`/api/holidays/${encodeURIComponent(idLibur)}`, {
       method: 'DELETE',
+      headers: { 'x-admin-delete-password': adminPassword },
     }),
 
   getStudents: (params: {
@@ -179,10 +181,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteStudent: (id: string) =>
+  deleteStudent: (id: string, adminPassword: string) =>
     apiFetch<{ ok: boolean; deletedId: string; removedAttendanceCount: number }>(
       `/api/students/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
+      {
+        method: 'DELETE',
+        headers: { 'x-admin-delete-password': adminPassword },
+      },
     ),
 
   importStudentsBatch: (payload: {
@@ -240,9 +245,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteSession: (idSesi: string) =>
+  deleteSession: (idSesi: string, adminPassword: string) =>
     apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(idSesi)}`, {
       method: 'DELETE',
+      headers: { 'x-admin-delete-password': adminPassword },
     }),
 
   getReports: (query: Record<string, string>) => {
@@ -285,9 +291,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteAnnouncement: (id: string) =>
+  deleteAnnouncement: (id: string, adminPassword: string) =>
     apiFetch<{ ok: boolean }>(`/api/announcements/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers: { 'x-admin-delete-password': adminPassword },
     }),
 
   // ==================== EDUCATORS (TIM PENDIDIK) ====================
@@ -324,10 +331,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteEducator: (id: string) =>
+  deleteEducator: (id: string, adminPassword: string) =>
     apiFetch<{ ok: boolean; deletedId: string; removedAttendanceCount: number }>(
       `/api/educators/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
+      {
+        method: 'DELETE',
+        headers: { 'x-admin-delete-password': adminPassword },
+      },
     ),
 
   getEducatorAttendanceByDate: (date: string) =>
@@ -379,9 +389,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteEducatorAttendance: (idAbsensi: string) =>
+  deleteEducatorAttendance: (idAbsensi: string, adminPassword: string) =>
     apiFetch<{ ok: boolean }>(`/api/educator-attendance/${encodeURIComponent(idAbsensi)}`, {
       method: 'DELETE',
+      headers: { 'x-admin-delete-password': adminPassword },
     }),
 
   getEducatorReports: (query: Record<string, string>) => {

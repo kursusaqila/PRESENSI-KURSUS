@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarOff, CheckCircle2, Info, Search, Trash2 } from 'lucide-react';
+import { DeleteConfirmModal } from '../components/DeleteConfirmModal.tsx';
 import { StudentAvatar } from '../components/StudentAvatar.tsx';
 import { useWitaClock } from '../hooks/useWitaClock.ts';
 import { api } from '../services/api.ts';
@@ -67,6 +68,12 @@ export const ManualAttendancePage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [savingNis, setSavingNis] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    student: Student;
+    rec: AttendanceRecord;
+  } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const loadData = useCallback(async (targetDate: string) => {
     setLoading(true);
@@ -196,11 +203,15 @@ export const ManualAttendancePage: React.FC = () => {
     await handleSetStatus(student, existingRecord.statusKehadiran);
   };
 
-  const handleClearRecord = async (student: Student, rec: AttendanceRecord) => {
+  const handleConfirmClearRecord = async (adminPassword: string) => {
+    if (!deleteTarget) return;
+    const { student, rec } = deleteTarget;
+    setDeleting(true);
+    setDeleteError(null);
     setSavingNis(student.nis);
     setFeedback(null);
     try {
-      await api.deleteManualAttendance(rec.idAbsensi);
+      await api.deleteManualAttendance(rec.idAbsensi, adminPassword);
       setRecords((prev) => prev.filter((r) => r.idAbsensi !== rec.idAbsensi));
       setNotesByNis((prev) => {
         const next = { ...prev };
@@ -211,13 +222,12 @@ export const ManualAttendancePage: React.FC = () => {
         type: 'ok',
         text: `Catatan presensi ${student.namaLengkap} pada ${date} dihapus.`,
       });
+      setDeleteTarget(null);
     } catch (err) {
-      setFeedback({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Gagal menghapus catatan presensi.',
-      });
+      setDeleteError(err instanceof Error ? err.message : 'Gagal menghapus catatan presensi.');
     } finally {
       setSavingNis(null);
+      setDeleting(false);
     }
   };
 
@@ -475,7 +485,10 @@ export const ManualAttendancePage: React.FC = () => {
                               disabled={busy}
                               title="Hapus catatan tanggal ini"
                               aria-label={`Hapus catatan ${st.namaLengkap}`}
-                              onClick={() => handleClearRecord(st, rec)}
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget({ student: st, rec });
+                              }}
                               className="p-1.5 rounded-md border border-[#E5DBD5] text-[#8C7A70] hover:text-[#B91C1C] hover:border-red-300 hover:bg-red-50 cursor-pointer disabled:opacity-50"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -491,6 +504,31 @@ export const ManualAttendancePage: React.FC = () => {
           </div>
         )}
       </div>
+
+      <DeleteConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Hapus Catatan Presensi?"
+        description={
+          deleteTarget ? (
+            <>
+              Anda yakin ingin menghapus catatan presensi{' '}
+              <strong>{deleteTarget.student.namaLengkap}</strong> (NIS{' '}
+              <span className="font-mono font-semibold text-[#62260a]">
+                {deleteTarget.student.nis}
+              </span>
+              ) pada tanggal <strong className="font-mono">{date}</strong> (
+              <span>{deleteTarget.rec.statusKehadiran}</span>)?
+            </>
+          ) : null
+        }
+        deleting={deleting}
+        error={deleteError}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeleteTarget(null);
+        }}
+        onConfirm={handleConfirmClearRecord}
+      />
     </div>
   );
 };

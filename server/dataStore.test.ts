@@ -484,3 +484,121 @@ test('getStudents and getAllStudentsBasic keep accurate totalKehadiran after rel
   const afterDelete = await dataStore.getStudents({ page: 1, limit: 20, search: testNis });
   assert.equal(afterDelete.items[0].totalKehadiran, initialCount);
 });
+
+test('dashboard hadirHariIniList includes Izin and Sakit for students and educators without inflating Hadir count', async () => {
+  const dashBefore = await dataStore.getDashboardData();
+  const today = dashBefore.tanggal;
+  const beforeHadirStat = dashBefore.stats.hadirHariIni;
+
+  const izinStudent = await dataStore.recordManualAttendance({
+    tanggal: today,
+    nis: '2026.03.002',
+    statusKehadiran: 'Izin',
+    keterangan: 'Acara keluarga',
+  });
+  const sakitStudent = await dataStore.recordManualAttendance({
+    tanggal: today,
+    nis: '2026.04.002',
+    statusKehadiran: 'Sakit',
+    keterangan: 'Demam',
+  });
+  const edu = await dataStore.createEducator({
+    kodePendidik: 'NAI.2026.09.01',
+    namaLengkap: 'Uji Sakit Pendidik',
+    jabatan: 'Instruktur Pendamping',
+    sesiIds: ['PAGI'],
+    nomorHp: '081200009999',
+    fotoUrl: '',
+    status: 'Aktif',
+  });
+  const sakitEdu = await dataStore.recordManualEducatorAttendance({
+    tanggal: today,
+    educatorId: edu.id,
+    idSesi: 'PAGI',
+    statusKehadiran: 'Sakit',
+    keterangan: 'Istirahat',
+  });
+
+  const dashAfter = await dataStore.getDashboardData();
+  // Hadir KPI stays strictly Hadir-only
+  assert.equal(dashAfter.stats.hadirHariIni, beforeHadirStat);
+
+  const izinEntry = dashAfter.hadirHariIniList.find((r) => r.nis === '2026.03.002');
+  const sakitEntry = dashAfter.hadirHariIniList.find((r) => r.nis === '2026.04.002');
+  const eduSakitEntry = dashAfter.hadirHariIniList.find((r) => r.nis === 'NAI.2026.09.01');
+  assert.equal(izinEntry?.statusKehadiran, 'Izin');
+  assert.equal(izinEntry?.keterangan, 'Acara keluarga');
+  assert.equal(sakitEntry?.statusKehadiran, 'Sakit');
+  assert.equal(sakitEntry?.keterangan, 'Demam');
+  assert.equal(eduSakitEntry?.statusKehadiran, 'Sakit');
+  assert.equal(eduSakitEntry?.subjectType, 'educator');
+
+  // Timed scans remain sorted ahead of MANUAL entries
+  const firstManualIdx = dashAfter.hadirHariIniList.findIndex((r) => r.waktuScan === 'MANUAL');
+  if (firstManualIdx > 0) {
+    assert.ok(/^\d{2}:\d{2}/.test(dashAfter.hadirHariIniList[0].waktuScan));
+  }
+
+  await dataStore.deleteAttendanceRecord(izinStudent.idAbsensi);
+  await dataStore.deleteAttendanceRecord(sakitStudent.idAbsensi);
+  await dataStore.deleteEducatorAttendance(sakitEdu.idAbsensi);
+  await dataStore.deleteEducator(edu.id);
+});
+
+test('all DELETE endpoints require exact admin password "Yes"', async () => {
+  const { createApiApp } = await import('./app.ts');
+  const app = createApiApp();
+  const server = app.listen(0);
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const ann = await dataStore.createAnnouncement({
+      judul: 'Tes Proteksi Hapus',
+      isi: 'Hanya admin yang bisa menghapus.',
+      status: 'Aktif',
+    });
+
+    // Missing password -> 403
+    const resMissing = await fetch(`${baseUrl}/api/announcements/${ann.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(resMissing.status, 403);
+
+    // Wrong password (wrong case) -> 403
+    const resWrongCase = await fetch(`${baseUrl}/api/announcements/${ann.id}`, {
+      method: 'DELETE',
+      headers: { 'x-admin-delete-password': 'yes' },
+    });
+    assert.equal(resWrongCase.status, 403);
+
+    // Other endpoints also enforce 403 without password
+    for (const ep of [
+      '/api/students/nonexistent',
+      '/api/sessions/nonexistent',
+      '/api/holidays/nonexistent',
+      '/api/attendance/manual/nonexistent',
+      '/api/educators/nonexistent',
+      '/api/educator-attendance/nonexistent',
+    ]) {
+      const r = await fetch(`${baseUrl}${ep}`, { method: 'DELETE' });
+      assert.equal(r.status, 403, `Expected 403 on ${ep} without password`);
+    }
+
+    // Correct password "Yes" -> 200 and deletes record
+    const resOk = await fetch(`${baseUrl}/api/announcements/${ann.id}`, {
+      method: 'DELETE',
+      headers: { 'x-admin-delete-password': 'Yes' },
+    });
+    assert.equal(resOk.status, 200);
+    const allAnn = await dataStore.getAnnouncements();
+    assert.equal(
+      allAnn.some((a) => a.id === ann.id),
+      false,
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+

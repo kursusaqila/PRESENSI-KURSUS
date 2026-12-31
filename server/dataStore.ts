@@ -1029,24 +1029,39 @@ class AttendanceDataStore {
       });
 
     const todayPresentRecords = todayAllRecords.filter((r) => r.statusKehadiran === 'Hadir');
+    const todayDashboardStudentRecords = todayAllRecords.filter(
+      (r) =>
+        r.statusKehadiran === 'Hadir' ||
+        r.statusKehadiran === 'Izin' ||
+        r.statusKehadiran === 'Sakit',
+    );
 
-    const todayPresentEducators: AttendanceRecord[] = this.educatorAttendance
-      .filter((r) => r.tanggal === now.tanggal && r.statusKehadiran === 'Hadir' && Boolean(r.jamMasuk))
+    const todayDashboardEducators: AttendanceRecord[] = this.educatorAttendance
+      .filter(
+        (r) =>
+          r.tanggal === now.tanggal &&
+          ((r.statusKehadiran === 'Hadir' && Boolean(r.jamMasuk)) ||
+            r.statusKehadiran === 'Izin' ||
+            r.statusKehadiran === 'Sakit'),
+      )
       .map((r) => {
         const edu = this.educatorsById.get(r.educatorId);
         const recSession = resolveEducatorRecordSession(r);
         const sessionPrefix = recSession ? `${recSession.namaSesi} · ` : '';
+        const isHadir = r.statusKehadiran === 'Hadir';
         return {
           idAbsensi: r.idAbsensi,
           tanggal: r.tanggal,
-          waktuScan: r.jamMasuk,
+          waktuScan: isHadir ? r.jamMasuk : r.jamMasuk || 'MANUAL',
           nis: edu?.kodePendidik ?? r.kodePendidik,
           namaLengkap: edu?.namaLengkap ?? r.namaLengkap,
           idSesi: recSession?.idSesi ?? r.idSesi,
-          namaSesi: r.jamPulang
-            ? `${sessionPrefix}Pulang ${r.jamPulang.slice(0, 5)}`
-            : `${sessionPrefix}Datang`,
-          statusKehadiran: 'Hadir' as const,
+          namaSesi: isHadir
+            ? r.jamPulang
+              ? `${sessionPrefix}Pulang ${r.jamPulang.slice(0, 5)}`
+              : `${sessionPrefix}Datang`
+            : `${sessionPrefix}${r.statusKehadiran}`,
+          statusKehadiran: r.statusKehadiran,
           keterangan: r.keterangan,
           createdAt: r.createdAt,
           fotoUrl: edu?.fotoUrl ?? '',
@@ -1055,9 +1070,17 @@ class AttendanceDataStore {
         };
       });
 
-    const combinedHadirHariIniList = [...todayPresentRecords, ...todayPresentEducators].sort((a, b) =>
-      b.waktuScan.localeCompare(a.waktuScan),
-    );
+    const isTimedScan = (waktu: string) => /^\d{2}:\d{2}/.test(waktu);
+    const combinedHadirHariIniList = [
+      ...todayDashboardStudentRecords,
+      ...todayDashboardEducators,
+    ].sort((a, b) => {
+      const aTimed = isTimedScan(a.waktuScan);
+      const bTimed = isTimedScan(b.waktuScan);
+      if (aTimed !== bTimed) return aTimed ? -1 : 1;
+      if (aTimed && bTimed) return b.waktuScan.localeCompare(a.waktuScan);
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
 
     const activeSessions = this.sessions.filter((s) => s.status === 'Aktif');
     const activeStudents = this.students.filter((s) => s.status === 'Aktif');

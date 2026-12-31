@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CalendarOff, CalendarPlus, Info, Trash2 } from 'lucide-react';
+import { DeleteConfirmModal } from '../components/DeleteConfirmModal.tsx';
 import { useWitaClock } from '../hooks/useWitaClock.ts';
 import { api } from '../services/api.ts';
 import type { Holiday } from '../types/index.ts';
@@ -33,6 +34,9 @@ export const HolidaysPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
 
   const [newTanggal, setNewTanggal] = useState(() => clock.isoDate);
+  const [deleteTarget, setDeleteTarget] = useState<Holiday | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [newKeterangan, setNewKeterangan] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -97,15 +101,21 @@ export const HolidaysPage: React.FC = () => {
     }
   };
 
-  const handleDeleteHoliday = async (holiday: Holiday) => {
+  const handleConfirmDeleteHoliday = async (adminPassword: string) => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      await api.deleteHoliday(holiday.idLibur);
-      setHolidays((prev) => prev.filter((h) => h.idLibur !== holiday.idLibur));
-      setSuccessMsg(`Tanggal libur ${holiday.tanggal} dihapus.`);
+      await api.deleteHoliday(deleteTarget.idLibur, adminPassword);
+      setHolidays((prev) => prev.filter((h) => h.idLibur !== deleteTarget.idLibur));
+      setSuccessMsg(`Tanggal libur ${deleteTarget.tanggal} dihapus.`);
+      setDeleteTarget(null);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus tanggal libur.');
+      setDeleteError(err instanceof Error ? err.message : 'Gagal menghapus tanggal libur.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -319,7 +329,10 @@ export const HolidaysPage: React.FC = () => {
                       <td className="px-4 py-3 text-right">
                         <button
                           type="button"
-                          onClick={() => handleDeleteHoliday(h)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteTarget(h);
+                          }}
                           aria-label={`Hapus libur ${h.tanggal}`}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#E5DBD5] text-xs font-semibold text-[#B91C1C] hover:bg-red-50 hover:border-red-200 cursor-pointer"
                         >
@@ -335,6 +348,28 @@ export const HolidaysPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      <DeleteConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Hapus Tanggal Libur?"
+        description={
+          deleteTarget ? (
+            <>
+              Anda yakin ingin menghapus tanggal libur{' '}
+              <strong className="font-mono">{deleteTarget.tanggal}</strong> (
+              <strong>{deleteTarget.keterangan}</strong>)? Hari efektif di Rekap Kehadiran akan
+              dihitung ulang.
+            </>
+          ) : null
+        }
+        deleting={deleting}
+        error={deleteError}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeleteTarget(null);
+        }}
+        onConfirm={handleConfirmDeleteHoliday}
+      />
     </div>
   );
 };

@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import writeXlsxFile, { type Row } from 'write-excel-file/browser';
+import { DeleteConfirmModal } from '../components/DeleteConfirmModal.tsx';
 import { EducatorFormModal } from '../components/EducatorFormModal.tsx';
 import { StudentAvatar } from '../components/StudentAvatar.tsx';
 import { useWitaClock } from '../hooks/useWitaClock.ts';
@@ -101,6 +102,10 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
   const [editingEducator, setEditingEducator] = useState<Educator | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Educator | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteAttTarget, setDeleteAttTarget] = useState<EducatorAttendanceRecord | null>(null);
+  const [deletingAtt, setDeletingAtt] = useState(false);
+  const [deleteAttError, setDeleteAttError] = useState<string | null>(null);
 
   // Tab 3: Rekap Absensi
   const [rekapStart, setRekapStart] = useState(() => {
@@ -379,18 +384,27 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
     }
   };
 
-  const handleDeleteAttendanceRecord = async (record: EducatorAttendanceRecord) => {
-    setBusyRowKey(record.idAbsensi);
+  const handleConfirmDeleteAttendance = async (adminPassword: string) => {
+    if (!deleteAttTarget) return;
+    setDeletingAtt(true);
+    setDeleteAttError(null);
+    setBusyRowKey(deleteAttTarget.idAbsensi);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      await api.deleteEducatorAttendance(record.idAbsensi);
-      setSuccessMsg(`Catatan presensi ${record.namaLengkap} tanggal ${record.tanggal} dihapus.`);
+      await api.deleteEducatorAttendance(deleteAttTarget.idAbsensi, adminPassword);
+      setSuccessMsg(
+        `Catatan presensi ${deleteAttTarget.namaLengkap} tanggal ${deleteAttTarget.tanggal} dihapus.`,
+      );
+      setDeleteAttTarget(null);
       await loadAttendance();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus catatan presensi.');
+      setDeleteAttError(
+        err instanceof Error ? err.message : 'Gagal menghapus catatan presensi.',
+      );
     } finally {
       setBusyRowKey(null);
+      setDeletingAtt(false);
     }
   };
 
@@ -430,18 +444,19 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
     }
   };
 
-  const handleConfirmDeleteEducator = async () => {
+  const handleConfirmDeleteEducator = async (adminPassword: string) => {
     if (!deleteTarget) return;
     setDeleting(true);
+    setDeleteError(null);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      await api.deleteEducator(deleteTarget.id);
+      await api.deleteEducator(deleteTarget.id, adminPassword);
       setSuccessMsg(`Pendidik "${deleteTarget.namaLengkap}" (${deleteTarget.kodePendidik}) dihapus.`);
       setDeleteTarget(null);
       await loadAttendance();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal menghapus pendidik.');
+      setDeleteError(err instanceof Error ? err.message : 'Gagal menghapus pendidik.');
     } finally {
       setDeleting(false);
     }
@@ -896,7 +911,10 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                                   <button
                                     type="button"
                                     disabled={isBusy}
-                                    onClick={() => handleDeleteAttendanceRecord(record)}
+                                    onClick={() => {
+                                      setDeleteAttError(null);
+                                      setDeleteAttTarget(record);
+                                    }}
                                     aria-label={`Hapus presensi ${educator.namaLengkap}`}
                                     title="Hapus Catatan Presensi"
                                     className="p-1.5 rounded-lg border border-[#FECACA] text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
@@ -1091,7 +1109,10 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
                             </button>
                             <button
                               type="button"
-                              onClick={() => setDeleteTarget(ed)}
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget(ed);
+                              }}
                               aria-label={`Hapus ${ed.namaLengkap}`}
                               title="Hapus Pendidik"
                               className="p-1.5 rounded-lg border border-[#FECACA] text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
@@ -1541,45 +1562,52 @@ export const EducatorsPage: React.FC<EducatorsPageProps> = ({ profile }) => {
         </div>
       )}
 
-      {deleteTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="delete-educator-title"
-          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4 no-print"
-        >
-          <div className="w-full max-w-md bg-white border border-[#E5DBD5] rounded-xl p-6 space-y-4">
-            <h2 id="delete-educator-title" className="text-base font-bold text-[#B91C1C]">
-              Hapus Data Pendidik?
-            </h2>
-            <p className="text-sm text-[#1F1612] leading-relaxed">
+      <DeleteConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Hapus Data Pendidik?"
+        description={
+          deleteTarget ? (
+            <>
               Anda yakin ingin menghapus <strong>{deleteTarget.namaLengkap}</strong> (Kode{' '}
               <span className="font-mono font-semibold text-[#62260a]">
                 {deleteTarget.kodePendidik}
               </span>
-              )? Seluruh riwayat absensi pendidik ini juga akan ikut dihapus permanen.
-            </p>
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-lg border border-[#D8CAC2] text-xs font-semibold text-[#1F1612] hover:bg-[#FAF5F2] cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={handleConfirmDeleteEducator}
-                className="px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-              >
-                {deleting ? 'Menghapus...' : 'Ya, Hapus Permanen'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              )? Seluruh riwayat absensi pendidik ini juga akan ikut dihapus permanen dan tidak
+              dapat dikembalikan.
+            </>
+          ) : null
+        }
+        deleting={deleting}
+        error={deleteError}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeleteTarget(null);
+        }}
+        onConfirm={handleConfirmDeleteEducator}
+      />
+
+      <DeleteConfirmModal
+        open={Boolean(deleteAttTarget)}
+        title="Hapus Catatan Presensi Pendidik?"
+        description={
+          deleteAttTarget ? (
+            <>
+              Anda yakin ingin menghapus catatan presensi{' '}
+              <strong>{deleteAttTarget.namaLengkap}</strong> pada tanggal{' '}
+              <strong className="font-mono">{deleteAttTarget.tanggal}</strong> (
+              <span>{deleteAttTarget.statusKehadiran}</span>
+              {deleteAttTarget.jamMasuk ? `, datang ${deleteAttTarget.jamMasuk}` : ''})?
+            </>
+          ) : null
+        }
+        deleting={deletingAtt}
+        error={deleteAttError}
+        onCancel={() => {
+          setDeleteAttError(null);
+          setDeleteAttTarget(null);
+        }}
+        onConfirm={handleConfirmDeleteAttendance}
+      />
     </div>
   );
 };

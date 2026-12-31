@@ -1,4 +1,5 @@
 import express, { type Express, type Request, type Response } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -15,6 +16,35 @@ import { getWitaDateOffset, getWitaNowParts } from './wita.ts';
 export function createApiApp(): Express {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
+
+  const verifyAdminDeletePassword = (req: Request, res: Response): boolean => {
+    const expected = process.env.ADMIN_DELETE_PASSWORD ?? 'Yes';
+    const rawHeader = req.header('x-admin-delete-password');
+    const provided =
+      typeof rawHeader === 'string'
+        ? rawHeader
+        : typeof req.body?.adminPassword === 'string'
+          ? req.body.adminPassword
+          : '';
+
+    if (!provided) {
+      res.status(403).json({ error: 'Sandi admin wajib dimasukkan untuk menghapus data.' });
+      return false;
+    }
+
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    const providedBuf = Buffer.from(provided, 'utf8');
+    const matches =
+      expectedBuf.length === providedBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+    if (!matches) {
+      res.status(403).json({ error: 'Sandi admin salah. Data tidak dihapus.' });
+      return false;
+    }
+
+    return true;
+  };
 
   // Serve uploaded student photos safely from disk or PostgreSQL cloud storage
   const handleServePhoto = async (req: Request, res: Response) => {
@@ -97,6 +127,7 @@ export function createApiApp(): Express {
   });
 
   const handleDeleteManualAttendance = async (req: Request, res: Response) => {
+    if (!verifyAdminDeletePassword(req, res)) return;
     try {
       const idAbsensi = String(
         req.params.id ?? req.query.idAbsensi ?? req.body?.idAbsensi ?? '',
@@ -142,6 +173,7 @@ export function createApiApp(): Express {
   });
 
   const handleDeleteHoliday = async (req: Request, res: Response) => {
+    if (!verifyAdminDeletePassword(req, res)) return;
     try {
       const idLibur = String(req.params.id ?? req.query.idLibur ?? req.body?.idLibur ?? '');
       if (!idLibur) {
@@ -266,6 +298,7 @@ export function createApiApp(): Express {
   app.put('/api/students/:id', handleUpdateStudent);
 
   const handleDeleteStudent = async (req: Request, res: Response) => {
+    if (!verifyAdminDeletePassword(req, res)) return;
     try {
       const id = String(req.params.id ?? req.query.id ?? req.body?.id ?? '');
       if (!id) {
@@ -327,6 +360,7 @@ export function createApiApp(): Express {
   app.put('/api/sessions/:id', handleUpdateSession);
 
   const handleDeleteSession = async (req: Request, res: Response) => {
+    if (!verifyAdminDeletePassword(req, res)) return;
     try {
       const idSesi = String(req.params.id ?? req.query.idSesi ?? req.body?.idSesi ?? '');
       if (!idSesi) {
@@ -554,6 +588,7 @@ export function createApiApp(): Express {
   });
 
   app.delete('/api/announcements/:id', async (req: Request, res: Response) => {
+    if (!verifyAdminDeletePassword(req, res)) return;
     try {
       await dataStore.deleteAnnouncement(String(req.params.id));
       res.json({ ok: true });
@@ -599,6 +634,7 @@ export function createApiApp(): Express {
   });
 
   app.delete('/api/educators/:id', async (req: Request, res: Response) => {
+    if (!verifyAdminDeletePassword(req, res)) return;
     try {
       const result = await dataStore.deleteEducator(String(req.params.id));
       res.json({
@@ -672,6 +708,7 @@ export function createApiApp(): Express {
   });
 
   app.delete('/api/educator-attendance/:id', async (req: Request, res: Response) => {
+    if (!verifyAdminDeletePassword(req, res)) return;
     try {
       await dataStore.deleteEducatorAttendance(String(req.params.id));
       res.json({ ok: true });

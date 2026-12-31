@@ -7,6 +7,7 @@ import {
   playLoudSessionBell,
   setSelectedBellTone,
 } from '../hooks/useSessionAlarm.ts';
+import { DeleteConfirmModal } from '../components/DeleteConfirmModal.tsx';
 import { api } from '../services/api.ts';
 import type { Session, SessionStatus } from '../types/index.ts';
 
@@ -27,6 +28,8 @@ export const SessionsPage: React.FC = () => {
   const [formError, setFormError] = useState('');
 
   const [deleteTarget, setDeleteTarget] = useState<Session | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const loadSessions = useCallback(async () => {
     setLoading(true);
@@ -97,15 +100,18 @@ export const SessionsPage: React.FC = () => {
     }
   };
 
-  const handleConfirmDelete = async () => {
+  const handleConfirmDelete = async (adminPassword: string) => {
     if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
     try {
-      await api.deleteSession(deleteTarget.idSesi);
+      await api.deleteSession(deleteTarget.idSesi, adminPassword);
       setDeleteTarget(null);
       await loadSessions();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menghapus sesi.');
-      setDeleteTarget(null);
+      setDeleteError(err instanceof Error ? err.message : 'Gagal menghapus sesi.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -251,7 +257,10 @@ export const SessionsPage: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDeleteTarget(s)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteTarget(s);
+                          }}
                           aria-label={`Hapus ${s.namaSesi}`}
                           className="p-1.5 rounded-lg border border-[#E5DBD5] text-[#B91C1C] hover:bg-[#FEF2F2] cursor-pointer"
                         >
@@ -391,37 +400,26 @@ export const SessionsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
-      {deleteTarget && (
-        <div
-          role="alertdialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-sm bg-white border border-[#E5DBD5] rounded-xl p-6">
-            <h3 className="text-base font-bold text-[#1F1612]">Hapus Sesi Kursus?</h3>
-            <p className="text-sm text-[#6B584E] mt-2">
-              Sesi <strong>{deleteTarget.namaSesi}</strong> ({deleteTarget.idSesi}) akan dihapus dari jadwal.
-            </p>
-            <div className="mt-5 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(null)}
-                className="px-4 py-2 rounded-lg border border-[#D8CAC2] text-sm font-medium text-[#1F1612] cursor-pointer"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDelete}
-                className="px-4 py-2 rounded-lg bg-[#B91C1C] text-white text-sm font-semibold cursor-pointer"
-              >
-                Hapus
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <DeleteConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Hapus Sesi Kursus?"
+        description={
+          deleteTarget ? (
+            <>
+              Anda yakin ingin menghapus sesi <strong>{deleteTarget.namaSesi}</strong> (
+              <span className="font-mono font-semibold text-[#62260a]">{deleteTarget.idSesi}</span>
+              ) dari jadwal? Data yang dihapus tidak dapat dikembalikan.
+            </>
+          ) : null
+        }
+        deleting={deleting}
+        error={deleteError}
+        onCancel={() => {
+          setDeleteError(null);
+          setDeleteTarget(null);
+        }}
+        onConfirm={handleConfirmDelete}
+      />
     </div>
   );
 };
