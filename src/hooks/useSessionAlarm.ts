@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export type BellToneId = 'modern' | 'kantor' | 'marimba' | 'cocomelon' | 'klasik';
+export type BellToneId =
+  | 'modern'
+  | 'kantor'
+  | 'marimba'
+  | 'cocomelon'
+  | 'klasik'
+  | 'sirine'
+  | 'klakson'
+  | 'rapid';
 
 export const BELL_TONE_OPTIONS: Array<{ id: BellToneId; label: string }> = [
   { id: 'modern', label: 'Nada Dering HP Modern' },
@@ -8,21 +16,19 @@ export const BELL_TONE_OPTIONS: Array<{ id: BellToneId; label: string }> = [
   { id: 'marimba', label: 'Nada Panggilan Marimba' },
   { id: 'cocomelon', label: 'Nada Ceria Cocomelon' },
   { id: 'klasik', label: 'Telepon Klasik (Kring-Kring)' },
+  { id: 'sirine', label: 'Sirine Darurat Menggelegar' },
+  { id: 'klakson', label: 'Klakson & Bel Besi Brutal' },
+  { id: 'rapid', label: 'Alarm Beruntun Cepat' },
 ];
 
+const VALID_BELL_TONES = new Set<string>(BELL_TONE_OPTIONS.map((o) => o.id));
 const BELL_STORAGE_KEY = 'aqila_bell_tone';
 
 export function getSelectedBellTone(): BellToneId {
   try {
     const saved = window.localStorage.getItem(BELL_STORAGE_KEY);
-    if (
-      saved === 'modern' ||
-      saved === 'kantor' ||
-      saved === 'marimba' ||
-      saved === 'cocomelon' ||
-      saved === 'klasik'
-    ) {
-      return saved;
+    if (saved && VALID_BELL_TONES.has(saved)) {
+      return saved as BellToneId;
     }
   } catch {
     // Ignore storage access errors
@@ -246,10 +252,391 @@ function playCocomelonJingle(ctx: AudioContext, bus: AudioNode, now: number): vo
   );
 }
 
+function createOverdriveBus(ctx: AudioContext, now: number): AudioNode {
+  // Heavy soft-clipping saturator + presence boost + brickwall limiter for maximum startling loudness
+  const shaper = ctx.createWaveShaper();
+  const samples = 1024;
+  const curve = new Float32Array(samples);
+  const drive = 4.2;
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / samples - 1;
+    curve[i] = Math.tanh(x * drive);
+  }
+  shaper.curve = curve;
+  shaper.oversample = '4x';
+
+  const presence = ctx.createBiquadFilter();
+  presence.type = 'peaking';
+  presence.frequency.setValueAtTime(2200, now);
+  presence.Q.setValueAtTime(0.9, now);
+  presence.gain.setValueAtTime(7, now);
+
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.setValueAtTime(-8, now);
+  limiter.knee.setValueAtTime(2, now);
+  limiter.ratio.setValueAtTime(20, now);
+  limiter.attack.setValueAtTime(0.001, now);
+  limiter.release.setValueAtTime(0.06, now);
+
+  const masterGain = ctx.createGain();
+  masterGain.gain.setValueAtTime(1.0, now);
+
+  shaper.connect(presence);
+  presence.connect(limiter);
+  limiter.connect(masterGain);
+  masterGain.connect(ctx.destination);
+  return shaper;
+}
+
+function createNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
+  const length = Math.max(1, Math.floor(ctx.sampleRate * durationSec));
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  return buffer;
+}
+
+function playImpactBoom(
+  ctx: AudioContext,
+  bus: AudioNode,
+  startTime: number,
+  noiseBuffer: AudioBuffer,
+  level = 1.0,
+): void {
+  // Shocking sub-bass punch
+  const sub = ctx.createOscillator();
+  const subGain = ctx.createGain();
+  sub.type = 'sawtooth';
+  sub.frequency.setValueAtTime(150, startTime);
+  sub.frequency.exponentialRampToValueAtTime(42, startTime + 0.34);
+  subGain.gain.setValueAtTime(0.0001, startTime);
+  subGain.gain.linearRampToValueAtTime(0.95 * level, startTime + 0.004);
+  subGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.38);
+  sub.connect(subGain);
+  subGain.connect(bus);
+  sub.start(startTime);
+  sub.stop(startTime + 0.4);
+
+  // Harsh transient crack/blast
+  const noise = ctx.createBufferSource();
+  noise.buffer = noiseBuffer;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(1800, startTime);
+  filter.frequency.exponentialRampToValueAtTime(220, startTime + 0.28);
+  filter.Q.setValueAtTime(0.7, startTime);
+  const nGain = ctx.createGain();
+  nGain.gain.setValueAtTime(0.0001, startTime);
+  nGain.gain.linearRampToValueAtTime(0.85 * level, startTime + 0.003);
+  nGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.3);
+  noise.connect(filter);
+  filter.connect(nGain);
+  nGain.connect(bus);
+  noise.start(startTime);
+  noise.stop(startTime + 0.32);
+}
+
+function playSirineMenggelegar(ctx: AudioContext, bus: AudioNode, now: number): void {
+  const duration = 2.4;
+  const noiseBuffer = createNoiseBuffer(ctx, duration);
+
+  // Two startling low-end thunderous impact slams
+  playImpactBoom(ctx, bus, now, noiseBuffer, 1.0);
+  playImpactBoom(ctx, bus, now + 1.12, noiseBuffer, 0.92);
+
+  // Layered dissonant air-raid siren sweeping aggressively up & down
+  const voices: Array<{
+    type: OscillatorType;
+    mult: number;
+    offset: number;
+    level: number;
+  }> = [
+    { type: 'sawtooth', mult: 1.0, offset: 0, level: 0.72 },
+    { type: 'square', mult: 1.06, offset: 22, level: 0.56 }, // dissonant grating twin
+    { type: 'sawtooth', mult: 0.5, offset: -4, level: 0.52 }, // roaring lower octave
+  ];
+
+  const sweeps: Array<{ time: number; freq: number }> = [
+    { time: 0.0, freq: 620 },
+    { time: 0.36, freq: 1580 },
+    { time: 0.72, freq: 560 },
+    { time: 1.12, freq: 1720 },
+    { time: 1.5, freq: 610 },
+    { time: 1.92, freq: 1680 },
+    { time: 2.34, freq: 720 },
+  ];
+
+  const masterEnv = ctx.createGain();
+  masterEnv.gain.setValueAtTime(0.0001, now);
+  masterEnv.gain.linearRampToValueAtTime(1.0, now + 0.008);
+  masterEnv.gain.setValueAtTime(1.0, now + duration - 0.14);
+  masterEnv.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+  masterEnv.connect(bus);
+
+  for (const v of voices) {
+    const osc = ctx.createOscillator();
+    const vGain = ctx.createGain();
+    osc.type = v.type;
+    vGain.gain.setValueAtTime(v.level, now);
+
+    osc.frequency.setValueAtTime(sweeps[0].freq * v.mult + v.offset, now);
+    for (let i = 1; i < sweeps.length; i++) {
+      osc.frequency.linearRampToValueAtTime(
+        sweeps[i].freq * v.mult + v.offset,
+        now + sweeps[i].time,
+      );
+    }
+
+    osc.connect(vGain);
+    vGain.connect(masterEnv);
+    osc.start(now);
+    osc.stop(now + duration + 0.03);
+  }
+
+  // Noisy industrial air-hiss riding under the siren
+  const hiss = ctx.createBufferSource();
+  hiss.buffer = noiseBuffer;
+  const hissFilter = ctx.createBiquadFilter();
+  hissFilter.type = 'bandpass';
+  hissFilter.frequency.setValueAtTime(1800, now);
+  hissFilter.Q.setValueAtTime(1.2, now);
+  const hissGain = ctx.createGain();
+  hissGain.gain.setValueAtTime(0.28, now);
+  hiss.connect(hissFilter);
+  hissFilter.connect(hissGain);
+  hissGain.connect(masterEnv);
+  hiss.start(now);
+  hiss.stop(now + duration + 0.03);
+}
+
+function playAirHornBlast(
+  ctx: AudioContext,
+  bus: AudioNode,
+  startTime: number,
+  duration: number,
+  noiseBuffer: AudioBuffer,
+): void {
+  const env = ctx.createGain();
+  env.gain.setValueAtTime(0.0001, startTime);
+  env.gain.linearRampToValueAtTime(1.0, startTime + 0.005);
+  env.gain.setValueAtTime(1.0, startTime + Math.max(0.02, duration - 0.04));
+  env.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+  env.connect(bus);
+
+  // Thick detuned stadium air-horn chord stack
+  const chord: Array<{ freq: number; type: OscillatorType; level: number }> = [
+    { freq: 220, type: 'sawtooth', level: 0.45 },
+    { freq: 223.5, type: 'sawtooth', level: 0.4 },
+    { freq: 277.2, type: 'square', level: 0.34 },
+    { freq: 329.6, type: 'sawtooth', level: 0.38 },
+    { freq: 440, type: 'sawtooth', level: 0.48 },
+    { freq: 558.5, type: 'square', level: 0.32 },
+  ];
+
+  for (const c of chord) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = c.type;
+    osc.frequency.setValueAtTime(c.freq * 0.96, startTime);
+    osc.frequency.linearRampToValueAtTime(c.freq, startTime + 0.025);
+    g.gain.setValueAtTime(c.level, startTime);
+    osc.connect(g);
+    g.connect(env);
+    osc.start(startTime);
+    osc.stop(startTime + duration + 0.02);
+  }
+
+  // Raw brass air blast noise
+  const blast = ctx.createBufferSource();
+  blast.buffer = noiseBuffer;
+  const bp = ctx.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.frequency.setValueAtTime(1200, startTime);
+  bp.Q.setValueAtTime(0.6, startTime);
+  const bGain = ctx.createGain();
+  bGain.gain.setValueAtTime(0.32, startTime);
+  blast.connect(bp);
+  bp.connect(bGain);
+  bGain.connect(env);
+  blast.start(startTime);
+  blast.stop(startTime + duration + 0.02);
+}
+
+function playKlaksonBelBrutal(ctx: AudioContext, bus: AudioNode, now: number): void {
+  const noiseBuffer = createNoiseBuffer(ctx, 2.5);
+
+  // Blast 1: instant shocking air horn + thunder boom
+  playImpactBoom(ctx, bus, now, noiseBuffer, 1.0);
+  playAirHornBlast(ctx, bus, now, 0.52, noiseBuffer);
+
+  // Middle: frantic ear-splitting metallic school fire bell clatter (0.50 -> 1.50)
+  const bellStart = now + 0.48;
+  const bellDur = 1.02;
+  const bellEnv = ctx.createGain();
+  bellEnv.gain.setValueAtTime(0.0001, bellStart);
+  bellEnv.gain.linearRampToValueAtTime(1.0, bellStart + 0.006);
+  bellEnv.gain.setValueAtTime(1.0, bellStart + bellDur - 0.05);
+  bellEnv.gain.exponentialRampToValueAtTime(0.0001, bellStart + bellDur);
+  bellEnv.connect(bus);
+
+  const clapper = ctx.createGain();
+  clapper.gain.setValueAtTime(0.6, bellStart);
+  clapper.connect(bellEnv);
+
+  const lfo = ctx.createOscillator();
+  const lfoDepth = ctx.createGain();
+  lfo.type = 'square';
+  lfo.frequency.setValueAtTime(34, bellStart);
+  lfoDepth.gain.setValueAtTime(0.55, bellStart);
+  lfo.connect(lfoDepth);
+  lfoDepth.connect(clapper.gain);
+  lfo.start(bellStart);
+  lfo.stop(bellStart + bellDur + 0.02);
+
+  const partials = [
+    { freq: 1174.66, level: 0.5 },
+    { freq: 1661.22, level: 0.46 },
+    { freq: 2217.46, level: 0.44 },
+    { freq: 2959.96, level: 0.36 },
+    { freq: 3729.31, level: 0.28 },
+  ];
+  for (const p of partials) {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(p.freq, bellStart);
+    g.gain.setValueAtTime(p.level, bellStart);
+    osc.connect(g);
+    g.connect(clapper);
+    osc.start(bellStart);
+    osc.stop(bellStart + bellDur + 0.02);
+  }
+
+  // Metallic noise rattle
+  const rattle = ctx.createBufferSource();
+  rattle.buffer = noiseBuffer;
+  const hp = ctx.createBiquadFilter();
+  hp.type = 'highpass';
+  hp.frequency.setValueAtTime(2400, bellStart);
+  const rGain = ctx.createGain();
+  rGain.gain.setValueAtTime(0.3, bellStart);
+  rattle.connect(hp);
+  hp.connect(rGain);
+  rGain.connect(clapper);
+  rattle.start(bellStart);
+  rattle.stop(bellStart + bellDur + 0.02);
+
+  // Blast 2: double thunderous air-horn slam to finish
+  playImpactBoom(ctx, bus, now + 1.48, noiseBuffer, 0.95);
+  playAirHornBlast(ctx, bus, now + 1.48, 0.34, noiseBuffer);
+  playImpactBoom(ctx, bus, now + 1.88, noiseBuffer, 1.0);
+  playAirHornBlast(ctx, bus, now + 1.88, 0.54, noiseBuffer);
+}
+
+function playAlarmBeruntunCepat(ctx: AudioContext, bus: AudioNode, now: number): void {
+  const stepSec = 0.085;
+  const hitDur = 0.062;
+  const totalHits = 28; // ~2.38s relentless frantic staccato alarm
+  const noiseBuffer = createNoiseBuffer(ctx, 2.5);
+
+  const pairs: Array<[number, number]> = [
+    [1864.66, 1975.53], // A#6 + B6 clashing shrill buzz
+    [1396.91, 1479.98], // F6 + F#6 harsh low bite
+    [2217.46, 2349.32], // C#7 + D7 piercing spike
+    [1567.98, 1661.22], // G6 + G#6 grating mid-high
+  ];
+
+  for (let i = 0; i < totalHits; i++) {
+    const t0 = now + i * stepSec;
+    const [f1, f2] = pairs[i % pairs.length];
+    const isAccent = i % 4 === 0;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.linearRampToValueAtTime(isAccent ? 1.0 : 0.88, t0 + 0.003);
+    env.gain.setValueAtTime(isAccent ? 1.0 : 0.82, t0 + hitDur - 0.01);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + hitDur);
+    env.connect(bus);
+
+    // Dual dissonant square + sawtooth staccato beepers
+    const o1 = ctx.createOscillator();
+    const g1 = ctx.createGain();
+    o1.type = 'square';
+    o1.frequency.setValueAtTime(f1, t0);
+    g1.gain.setValueAtTime(0.62, t0);
+    o1.connect(g1);
+    g1.connect(env);
+    o1.start(t0);
+    o1.stop(t0 + hitDur + 0.01);
+
+    const o2 = ctx.createOscillator();
+    const g2 = ctx.createGain();
+    o2.type = 'sawtooth';
+    o2.frequency.setValueAtTime(f2, t0);
+    g2.gain.setValueAtTime(0.54, t0);
+    o2.connect(g2);
+    g2.connect(env);
+    o2.start(t0);
+    o2.stop(t0 + hitDur + 0.01);
+
+    // Crisp noisy metallic click transient on every hit
+    const click = ctx.createBufferSource();
+    click.buffer = noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(isAccent ? 3200 : 2500, t0);
+    bp.Q.setValueAtTime(1.1, t0);
+    const cGain = ctx.createGain();
+    cGain.gain.setValueAtTime(isAccent ? 0.52 : 0.34, t0);
+    click.connect(bp);
+    bp.connect(cGain);
+    cGain.connect(env);
+    click.start(t0);
+    click.stop(t0 + Math.min(0.03, hitDur));
+
+    // Punchy low thump on every 4th beat so the rhythm hits hard
+    if (isAccent) {
+      const thump = ctx.createOscillator();
+      const thumpGain = ctx.createGain();
+      thump.type = 'sawtooth';
+      thump.frequency.setValueAtTime(220, t0);
+      thump.frequency.exponentialRampToValueAtTime(68, t0 + 0.07);
+      thumpGain.gain.setValueAtTime(0.0001, t0);
+      thumpGain.gain.linearRampToValueAtTime(0.85, t0 + 0.003);
+      thumpGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.075);
+      thump.connect(thumpGain);
+      thumpGain.connect(bus);
+      thump.start(t0);
+      thump.stop(t0 + 0.085);
+    }
+  }
+}
+
 export function playLoudSessionBell(ctx: AudioContext, tone?: BellToneId): void {
   const now = ctx.currentTime;
-  const bus = createMasterBus(ctx, now);
   const activeTone = tone ?? getSelectedBellTone();
+
+  if (activeTone === 'sirine') {
+    const bus = createOverdriveBus(ctx, now);
+    playSirineMenggelegar(ctx, bus, now);
+    return;
+  }
+
+  if (activeTone === 'klakson') {
+    const bus = createOverdriveBus(ctx, now);
+    playKlaksonBelBrutal(ctx, bus, now);
+    return;
+  }
+
+  if (activeTone === 'rapid') {
+    const bus = createOverdriveBus(ctx, now);
+    playAlarmBeruntunCepat(ctx, bus, now);
+    return;
+  }
+
+  const bus = createMasterBus(ctx, now);
 
   switch (activeTone) {
     case 'kantor':

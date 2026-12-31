@@ -139,7 +139,7 @@ export const SessionsPage: React.FC = () => {
               const ctx = new AudioCtx();
               void ctx.resume().then(() => {
                 playLoudSessionBell(ctx, nextTone);
-                window.setTimeout(() => void ctx.close(), 2400);
+                window.setTimeout(() => void ctx.close(), 2700);
               });
             }}
             aria-label="Pilih nada dering bel"
@@ -162,7 +162,7 @@ export const SessionsPage: React.FC = () => {
               const ctx = new AudioCtx();
               void ctx.resume().then(() => {
                 playLoudSessionBell(ctx, bellTone);
-                window.setTimeout(() => void ctx.close(), 2400);
+                window.setTimeout(() => void ctx.close(), 2700);
               });
             }}
             className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg border border-[#D8CAC2] text-xs font-semibold text-[#62260a] hover:bg-[#FAF5F2] whitespace-nowrap shrink-0 cursor-pointer"
