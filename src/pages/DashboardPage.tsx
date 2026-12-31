@@ -341,9 +341,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         >
           {(() => {
             const list = dashboard?.hadirHariIniList ?? [];
-            const hadirCount = list.filter((r) => r.statusKehadiran === 'Hadir').length;
-            const izinCount = list.filter((r) => r.statusKehadiran === 'Izin').length;
-            const sakitCount = list.filter((r) => r.statusKehadiran === 'Sakit').length;
+            const studentOnlyList = list.filter((r) => r.subjectType !== 'educator');
+            const hadirCount = studentOnlyList.filter((r) => r.statusKehadiran === 'Hadir').length;
+            const izinCount = studentOnlyList.filter((r) => r.statusKehadiran === 'Izin').length;
+            const sakitCount = studentOnlyList.filter((r) => r.statusKehadiran === 'Sakit').length;
             return (
               <>
                 <div className="px-5 py-4 border-b border-[#E5DBD5] flex flex-wrap items-center justify-between gap-3">
